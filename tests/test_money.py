@@ -95,9 +95,14 @@ def test_refund_capped_by_lessons_and_paid_amount(active):
     with pytest.raises(Blocked):
         svc.recalc(sub["id"], 9, "всё")
     svc.recalc(sub["id"], 2, "раз")
-    svc.recalc(sub["id"], 2, "два")
+    assert svc.recalc(sub["id"], 2, "два")["status"] == "owner"  # порог 1000 за месяц уже выбран
+    svc.decide(svc.db.one("SELECT id FROM approvals")["id"], OWNER, True)
+    svc.recalc(sub["id"], 4, "три")
+    svc.decide(svc.db.one("SELECT id FROM approvals ORDER BY id DESC")["id"], OWNER, True)
     total = sum(Decimal(a["amount"]["value"]) for a, _ in kassa.refunds)
-    assert total == Decimal("2000.00")
+    assert total == Decimal("4000.00")
+    with pytest.raises(Blocked):  # все 8 занятий уже возвращены
+        svc.recalc(sub["id"], 1, "ещё")
 
 
 def test_unlimited_has_no_refund(env):

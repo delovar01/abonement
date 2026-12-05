@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,27 +20,47 @@ from .llm import LLM
 from .service import STATUS_RU, Service, fmt, rub
 
 log = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
 STATIC = Path(__file__).resolve().parent / "static"
 
 db = DB(config.DB_PATH)
 svc = Service(db, KassaMCP(config.MCP_URL, config.env("YOOKASSA_MCP_TOKEN")), profiles.load_all())
 agent = Agent(svc, LLM())
 bot = None
+STAND_OWNER = int(config.env("STAND_OWNER_ID", "0") or 0)
+
+
+async def _run_bot(token: str) -> None:
+    """Бот поднимается отдельно от сайта: если телега недоступна, стенд всё равно работает."""
+    global bot
+    from .bot import Bot
+
+    delay = 5
+    while True:
+        try:
+            bot = Bot(token, svc, agent)
+            await bot.app.initialize()
+            await bot.app.start()
+            await bot.app.updater.start_polling(drop_pending_updates=True)
+            log.info("бот запущен")
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("бот не поднялся (%s), повтор через %s с", e, delay)
+            bot = None
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 120)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global bot
     token = config.env("TELEGRAM_BOT_TOKEN", "")
-    if token:
-        from .bot import Bot
-
-        bot = Bot(token, svc, agent)
-        await bot.app.initialize()
-        await bot.app.start()
-        await bot.app.updater.start_polling(drop_pending_updates=True)
-        log.info("бот запущен")
+    task = asyncio.create_task(_run_bot(token)) if token else None
     yield
+    if task and not task.done():
+        task.cancel()
     if bot:
         await bot.app.updater.stop()
         await bot.app.stop()
@@ -78,11 +99,24 @@ async def inbox(chat_id: int):
     """Сообщения, которые сервис сам отправил гостю стенда (напоминания, чеки, отказы карты)."""
     if chat_id >= 0:
         raise HTTPException(400)
-    rows = db.all("SELECT id, text FROM outbox WHERE chat_id=? AND sent=0 ORDER BY id", chat_id)
+    rows = db.all("SELECT id, text, buttons FROM outbox WHERE chat_id=? AND sent=0 ORDER BY id", chat_id)
     for r in rows:
         db.run("UPDATE outbox SET sent=1 WHERE id=?", r["id"])
     await asyncio.to_thread(_refresh_guest, chat_id)
-    return [r["text"] for r in rows]
+    return [{"text": r["text"], "buttons": json.loads(r["buttons"]) if r["buttons"] else []} for r in rows]
+
+
+class DecideIn(BaseModel):
+    approval_id: int
+    approve: bool
+
+
+@app.post("/api/decide")
+async def decide(d: DecideIn):
+    """Кнопка владельца на стенде. Проверка, что решает владелец, внутри svc.decide."""
+    if STAND_OWNER >= 0:
+        raise HTTPException(403, "роль владельца на стенде выключена")
+    return {"text": await asyncio.to_thread(svc.decide, d.approval_id, STAND_OWNER, d.approve)}
 
 
 def _refresh_guest(chat_id: int) -> None:
@@ -119,6 +153,7 @@ def state(profile: str = "yoga"):
     blocked = db.one("SELECT COUNT(*) AS n FROM journal WHERE profile=? AND actor='guard'", profile)["n"]
     return {
         "today": fmt(db.today()),
+        "stand_owner": STAND_OWNER,
         "profile": {
             "id": p.id,
             "name": p.name,

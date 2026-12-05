@@ -13,6 +13,7 @@ import re
 from .guard import Blocked
 from .kassa import KassaError
 from .llm import LLM
+from .owner import OWNER_TOOLS, owner_prompt, run_owner_tool
 from .service import Service, rub
 
 log = logging.getLogger(__name__)
@@ -138,6 +139,8 @@ class Agent:
         svc = self.svc
         url = None
         profile = svc.profiles[profile_id]
+        if profile.is_owner(chat_id):
+            return self._owner(profile, chat_id, text)
         client = svc.client(profile_id, chat_id, name)
         svc.db.log(profile_id, "client", "сообщение", text[:300], (svc.current_sub(client["id"]) or {"id": None})["id"])
 
@@ -168,6 +171,34 @@ class Agent:
             answer = re.sub(r"\s*[:\-]?\s*\(?\s*" + re.escape(url) + r"\s*\)?", "", answer).strip()
         self._remember(profile_id, chat_id, "assistant", answer)
         return {"text": answer, "url": url}
+
+    def _owner(self, profile, chat_id: int, text: str) -> dict:
+        """Разговор с владельцем: отчёты, должники, сверка, решения по возвратам."""
+        svc = self.svc
+        key = -abs(chat_id) - 10**12  # история владельца отдельно от клиентских чатов
+        svc.db.log(profile.id, "owner", "сообщение агенту", text[:300])
+        history = self._history(profile.id, key)
+        self._remember(profile.id, key, "user", text)
+        messages = [{"role": "system", "content": owner_prompt(svc, profile)}, *history, {"role": "user", "content": text}]
+        answer = ""
+        for _ in range(MAX_STEPS):
+            reply = self.llm.chat(messages, OWNER_TOOLS)
+            if not reply.calls:
+                answer = reply.text.strip()
+                break
+            call = reply.calls[0]
+            svc.db.log(profile.id, "agent", f"вызов {call.name}", json.dumps(call.args, ensure_ascii=False)[:300])
+            try:
+                result = run_owner_tool(svc, profile, chat_id, call.name, call.args)
+            except (KassaError, ValueError, KeyError) as e:
+                result = {"error": str(e)[:200]}
+            messages.append(
+                {"role": "assistant", "content": reply.text, "call": {"name": call.name, "args": call.args, "id": call.id}}
+            )
+            messages.append({"role": "tool", "name": call.name, "id": call.id, "content": json.dumps(result, ensure_ascii=False)})
+        answer = answer or "Не получилось собрать ответ, спросите ещё раз."
+        self._remember(profile.id, key, "assistant", answer)
+        return {"text": answer, "url": None}
 
     def _run(self, profile_id: str, chat_id: int, name: str, args: dict) -> dict:
         svc = self.svc

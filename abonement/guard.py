@@ -60,29 +60,39 @@ def plan_refund(db: DB, profile: Profile, sub, missed_lessons: int) -> RefundPla
         raise Blocked("за безлимит деньги за пропуски не возвращаются, можно оформить паузу")
     if not isinstance(missed_lessons, int) or missed_lessons <= 0:
         raise Blocked("не понятно, сколько занятий пропущено")
-    left = tariff.lessons - int(sub["lessons_used"])
-    if missed_lessons > left:
-        raise Blocked(f"в абонементе осталось только {left} занятий")
-
     charge = db.one(
         "SELECT payment_id, amount FROM charges WHERE sub_id=? AND status='succeeded' ORDER BY period DESC, id DESC LIMIT 1",
         sub["id"],
     )
     if not charge:
         raise Blocked("нет оплаченного периода, возвращать нечего")
-    refunded = db.one(
-        "SELECT COALESCE(SUM(CAST(amount AS REAL)), 0) AS s FROM refunds WHERE payment_id=? AND status IN ('succeeded','pending')",
-        charge["payment_id"],
-    )["s"]
-    available = Decimal(charge["amount"]) - Decimal(str(refunded))
+    refunded = Decimal(
+        str(
+            db.one(
+                "SELECT COALESCE(SUM(CAST(amount AS REAL)), 0) AS s FROM refunds "
+                "WHERE payment_id=? AND status IN ('succeeded','pending')",
+                charge["payment_id"],
+            )["s"]
+        )
+    )
+    # Уже возвращённые занятия тоже считаются, иначе одно и то же занятие можно вернуть дважды.
+    refunded_lessons = int((refunded / tariff.lesson_price).to_integral_value())
+    left = tariff.lessons - int(sub["lessons_used"]) - refunded_lessons
+    if missed_lessons > left:
+        raise Blocked(f"вернуть можно не больше {max(left, 0)} занятий за этот месяц")
+
+    available = Decimal(charge["amount"]) - refunded
     amount = min(tariff.lesson_price * missed_lessons, available).quantize(Decimal("0.01"))
     if amount <= 0:
         raise Blocked("по этому платежу уже всё возвращено")
 
-    needs_owner = amount > profile.rules.auto_refund_limit
-    explanation = f"{missed_lessons} × {tariff.lesson_price} ₽ (цена занятия в тарифе «{tariff.name}») = {amount} ₽" + (
-        f", это больше {profile.rules.auto_refund_limit} ₽, нужно согласие владельца" if needs_owner else ""
-    )
+    # Порог владельца считается по сумме за месяц: мелкие просьбы подряд не обходят согласование.
+    limit = profile.rules.auto_refund_limit
+    needs_owner = refunded + amount > limit
+    explanation = f"{missed_lessons} × {tariff.lesson_price} ₽ (цена занятия в тарифе «{tariff.name}») = {amount} ₽"
+    if needs_owner:
+        already = f", вместе с уже возвращёнными {refunded} ₽" if refunded else ""
+        explanation += f"{already}, это больше {limit} ₽ за месяц, нужно согласие владельца"
     return RefundPlan(amount, charge["payment_id"], needs_owner, explanation)
 
 

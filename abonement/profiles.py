@@ -60,9 +60,10 @@ class Profile:
 def _owner_ids(raw) -> tuple[int, ...]:
     if isinstance(raw, str) and raw.startswith("$"):
         raw = config.env(raw[1:], "")
-    if isinstance(raw, int):
-        return (raw,)
-    return tuple(int(x) for x in str(raw or "").replace(",", " ").split())
+    ids = (raw,) if isinstance(raw, int) else tuple(int(x) for x in str(raw or "").replace(",", " ").split())
+    # На стенде жюри может зайти в роль владельца: у этого чата отрицательный id, в телеге такого нет.
+    stand = int(config.env("STAND_OWNER_ID", "0") or 0)
+    return ids + ((stand,) if stand < 0 else ())
 
 
 def load(path: Path) -> Profile:

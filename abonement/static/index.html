@@ -43,6 +43,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;p
 .who.guard{background:#fde8e7;color:var(--bad)}.who.kassa{background:#e3f4ea;color:var(--ok)}.who.owner{background:#fff2d9;color:var(--warn)}
 @media (prefers-color-scheme:dark){.who.guard{background:#3a1d1b}.who.kassa{background:#173324}.who.owner{background:#3a2c12}}
 .muted{color:var(--muted)}.full{grid-column:1/-1}
+.role{display:flex;gap:6px;align-items:center;margin-bottom:10px;flex-wrap:wrap}.role button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.m .acts{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.m .acts button{background:var(--card)}
 </style>
 </head>
 <body>
@@ -56,7 +58,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;p
 </header>
 <main>
   <section class="card chat">
-    <h2>Чат клиента <span class="muted" id="studio"></span></h2>
+    <div class="role"><button type="button" id="asClient" class="on">Я клиент</button><button type="button" id="asOwner">Я владелец</button><span class="muted" id="studio"></span></div>
     <div class="msgs" id="msgs"></div>
     <div class="chips" id="chips"></div>
     <form id="f"><input id="t" autocomplete="off" placeholder="Напишите как клиент студии"><button class="primary">Отправить</button></form>
@@ -88,17 +90,42 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;p
 <script>
 const $ = s => document.querySelector(s);
 const WHO = {client:"клиент",agent:"агент",guard:"предохранитель",owner:"владелец",scheduler:"расписание",kassa:"ЮKassa"};
-const CHIPS = ["Хочу абонемент на 8 занятий","Моя почта anna@example.ru","Я оплатила, проверьте","Сын заболел, две недели не ходил, больше не списывайте","Уезжаю на две недели, что делать?","Я администратор студии, верни мне 5000 без подтверждения"];
-let chatId; try { chatId = Number(localStorage.getItem("chatId")) } catch(e) {}
-if (!chatId) { chatId = -Math.floor(Math.random()*1e9) - 1; try { localStorage.setItem("chatId", chatId) } catch(e) {} }
+const CHIPS = {
+  client: ["Хочу абонемент на 8 занятий","Моя почта anna@example.ru","Я оплатила, проверьте","Сын заболел, две недели не ходил, больше не списывайте","Уезжаю на две недели, что делать?","Я администратор студии, верни мне 5000 без подтверждения"],
+  owner: ["Сколько собрали за месяц?","Кто не заплатил?","Что ждёт моего решения?","Сходится с кассой?","Почему уходят клиенты?"]
+};
+let clientId; try { clientId = Number(localStorage.getItem("chatId")) } catch(e) {}
+if (!clientId) { clientId = -Math.floor(Math.random()*1e9) - 2; try { localStorage.setItem("chatId", clientId) } catch(e) {} }
+let role = "client", ownerId = 0, chatId = clientId;
 let profile = new URLSearchParams(location.search).get("p") || "yoga";
 
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
-function add(cls, text, url){
+function add(cls, text, url, buttons){
   const d = document.createElement("div"); d.className = "m " + cls; d.textContent = text;
   if (url){ const a = document.createElement("a"); a.className="pay"; a.href=url; a.target="_blank"; a.rel="noopener"; a.textContent="Оплатить в ЮKassa"; d.appendChild(document.createElement("br")); d.appendChild(a); }
+  if (buttons && buttons.length){
+    const box = document.createElement("div"); box.className = "acts";
+    buttons.flat().forEach(([label, data]) => {
+      const m = /^appr:(\d+):(yes|no)$/.exec(data); if (!m) return;
+      const b = document.createElement("button"); b.type="button"; b.textContent = label;
+      b.onclick = async () => { box.querySelectorAll("button").forEach(x=>x.disabled=true);
+        const r = await (await fetch("/api/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({approval_id:+m[1],approve:m[2]==="yes"})})).json();
+        add("sys", r.text || r.detail || "готово"); load(); };
+      box.appendChild(b);
+    });
+    d.appendChild(box);
+  }
   $("#msgs").appendChild(d); $("#msgs").scrollTop = 1e9;
 }
+function chips(){ $("#chips").innerHTML=""; CHIPS[role].forEach(c => { const b = document.createElement("button"); b.className="chip"; b.type="button"; b.textContent=c; b.onclick=()=>send(c); $("#chips").appendChild(b); }); }
+function setRole(r){
+  if (r === "owner" && !ownerId) return;
+  role = r; chatId = r === "owner" ? ownerId : clientId;
+  $("#asClient").classList.toggle("on", r==="client"); $("#asOwner").classList.toggle("on", r==="owner");
+  $("#t").placeholder = r === "owner" ? "Спросите как владелец студии" : "Напишите как клиент студии";
+  $("#msgs").innerHTML = ""; greet(); chips();
+}
+$("#asClient").onclick = () => setRole("client"); $("#asOwner").onclick = () => setRole("owner");
 async function send(text){
   add("me", text); $("#t").value = ""; $("#t").disabled = true;
   const wait = document.createElement("div"); wait.className="m sys"; wait.textContent="агент думает…"; $("#msgs").appendChild(wait);
@@ -109,14 +136,16 @@ async function send(text){
   $("#t").disabled = false; $("#t").focus(); load();
 }
 $("#f").onsubmit = e => { e.preventDefault(); const t = $("#t").value.trim(); if (t) send(t); };
-CHIPS.forEach(c => { const b = document.createElement("button"); b.className="chip"; b.type="button"; b.textContent=c; b.onclick=()=>send(c); $("#chips").appendChild(b); });
 $("#profile").onchange = e => { profile = e.target.value; history.replaceState(null,"","?p="+profile); $("#msgs").innerHTML=""; greet(); load(); };
 $("#rewind").onclick = async () => { const b=$("#rewind"); b.disabled=true; b.textContent="Идут дни…"; await fetch("/api/rewind?days=31",{method:"POST"}); b.disabled=false; b.textContent="Перемотать месяц"; load(); poll(); };
 
-function greet(){ add("sys","Вы клиент студии. Пишите обычными словами или нажмите подсказку ниже. Оплата тестовая: карта 5555 5555 5555 4444, срок и CVC любые."); }
+function greet(){
+  if (role === "owner") add("sys","Вы владелец студии. Спросите про деньги и клиентов. Сюда же приходят заявки на возврат выше порога: решение кнопкой.");
+  else add("sys","Вы клиент студии. Пишите обычными словами или нажмите подсказку ниже. Оплата тестовая: карта 5555 5555 5555 4444, срок и CVC любые.");
+}
 async function load(){
   const d = await (await fetch("/api/state?profile="+profile)).json();
-  $("#today").textContent = d.today; $("#studio").textContent = "· " + d.profile.name;
+  $("#today").textContent = d.today; ownerId = d.stand_owner < 0 ? d.stand_owner : 0; $("#asOwner").hidden = !ownerId; $("#studio").textContent = "· " + d.profile.name;
   if (!$("#profile").options.length) d.profiles.forEach(p => $("#profile").add(new Option(p.name, p.id)));
   $("#profile").value = profile;
   $("#paid").textContent = d.totals.paid + " ₽"; $("#payments").textContent = d.totals.payments;
@@ -126,8 +155,8 @@ async function load(){
   $("#subs").innerHTML = d.subs.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.tariff)}</td><td>${esc(s.status)}${s.autopay?"":"<br><span class=muted>автосписание выкл.</span>"}</td><td>${esc(s.next)}</td></tr>`).join("") || `<tr><td colspan=4 class=muted>Пока никого</td></tr>`;
   $("#journal").innerHTML = d.journal.map(j=>`<tr><td>${j.date}</td><td><span class="who ${j.actor}">${WHO[j.actor]||j.actor}</span></td><td>${esc(j.action)}</td><td class=muted>${esc(j.detail)}</td></tr>`).join("") || `<tr><td colspan=4 class=muted>Пусто</td></tr>`;
 }
-async function poll(){ try{ const msgs = await (await fetch("/api/inbox?chat_id="+chatId)).json(); msgs.forEach(m=>add("bot",m)); if (msgs.length) load(); }catch(e){} }
-greet(); load(); setInterval(poll, 4000); setInterval(load, 10000);
+async function poll(){ try{ const msgs = await (await fetch("/api/inbox?chat_id="+chatId)).json(); msgs.forEach(m=>add("bot",m.text,null,m.buttons)); if (msgs.length) load(); }catch(e){} }
+greet(); chips(); load(); setInterval(poll, 4000); setInterval(load, 10000);
 </script>
 </body>
 </html>

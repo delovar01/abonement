@@ -27,6 +27,8 @@ class FakeKassa:
             return dict(p)
         if tool == "get_payment":
             return dict(self.payments[args["id"]])
+        if tool == "get_payments":
+            return {"items": [dict(p) for p in reversed(self.payments.values())][: args.get("limit", 10)]}
         if tool == "create_refund":
             r = {"id": self._id(), "status": "succeeded", "amount": args["amount"]}
             self.refunds.append((args, r))
