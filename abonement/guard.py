@@ -53,7 +53,12 @@ def check_autopay(db: DB, sub, period: date) -> None:
 
 
 def plan_refund(db: DB, profile: Profile, sub, missed_lessons: int) -> RefundPlan:
-    """Посчитать перерасчёт за пропущенные занятия по правилам профиля."""
+    """Посчитать перерасчёт за пропущенные занятия по правилам профиля.
+
+    Посещаемость сервис не ведёт (lessons_used пока всегда 0), поэтому число пропусков берётся
+    со слов клиента. Ограничивают его уже возвращённые занятия и порог владельца за месяц:
+    всё, что выше порога, решает владелец.
+    """
     if not profile.rules.refund_missed_lessons:
         raise Blocked("в этой студии возврат за пропуски не предусмотрен")
     tariff = profile.tariff(sub["tariff_id"])
