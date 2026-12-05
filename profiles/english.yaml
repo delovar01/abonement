@@ -1,0 +1,23 @@
+id: english
+name: Английский с Мариной
+business: репетитор английского, индивидуальные уроки онлайн
+owner_name: Марина
+owner_chat_ids: $OWNER_CHAT_IDS
+tone: по-дружески, на «ты», как живой репетитор
+tax_system_code: 6   # ИП на патенте
+vat_code: 1
+tariffs:
+  - {id: l4, name: "4 урока в месяц", price: 6000, lessons: 4}
+  - {id: l8, name: "8 уроков в месяц", price: 11200, lessons: 8}
+rules_text: |
+  Оплата за месяц вперёд, списываю автоматически, предупреждаю за 2 дня.
+  Отменённый заранее урок возвращаю по цене урока из пакета.
+  Возврат до 3000 рублей можно без меня, больше спросите.
+  Если оплата не прошла, подожду до 3 дней.
+rules:
+  auto_refund_limit: 3000
+  refund_missed_lessons: true
+  max_postpone_days: 3
+  warn_days_before: 2
+  retry_days: [1, 2]
+  max_pause_days: 14
