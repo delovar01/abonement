@@ -161,5 +161,15 @@ class DB:
 
     def reset(self) -> None:
         with self._lock:
-            for table in ("clients", "subscriptions", "charges", "refunds", "approvals", "journal", "outbox", "history", "settings"):
+            for table in (
+                "clients",
+                "subscriptions",
+                "charges",
+                "refunds",
+                "approvals",
+                "journal",
+                "outbox",
+                "history",
+                "settings",
+            ):
                 self.conn.execute(f"DELETE FROM {table}")

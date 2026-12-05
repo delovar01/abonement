@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Абонемент</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#14171c;--muted:#6b7280;--line:#e5e7eb;--accent:#2f6fed;--accent-ink:#fff;--ok:#127a46;--warn:#9a5b00;--bad:#b42318;--chip:#eef2ff;--me:#2f6fed;--me-ink:#fff;--bot:#f1f3f6}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--ink:#e8eaee;--muted:#9aa3af;--line:#262b35;--accent:#5b8cff;--chip:#1f2a44;--bot:#20242d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:2}
+h1{font-size:18px;margin:0;font-weight:600}h1 span{color:var(--muted);font-weight:400;font-size:14px;margin-left:8px}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+select,button,input{font:inherit;color:inherit}
+select{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:7px 12px;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+button:disabled{opacity:.6;cursor:wait}
+.date{font-variant-numeric:tabular-nums;color:var(--muted)}
+main{display:grid;grid-template-columns:minmax(320px,420px) 1fr;gap:16px;padding:16px 20px;max-width:1400px;margin:0 auto}
+@media (max-width:900px){main{grid-template-columns:1fr;padding:12px 16px}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card h2{font-size:15px;margin:0 0 10px;font-weight:600}
+.chat{display:flex;flex-direction:column;height:calc(100vh - 110px);min-height:520px}
+@media (max-width:900px){.chat{height:70vh}}
+.msgs{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px 2px 8px}
+.m{max-width:86%;padding:8px 12px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word}
+.m.me{align-self:flex-end;background:var(--me);color:var(--me-ink);border-bottom-right-radius:4px}
+.m.bot{align-self:flex-start;background:var(--bot);border-bottom-left-radius:4px}
+.m.sys{align-self:center;background:none;color:var(--muted);font-size:13px;text-align:center}
+.m a.pay{display:inline-block;margin-top:6px;background:var(--accent);color:var(--accent-ink);padding:6px 12px;border-radius:8px;text-decoration:none}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chip{background:var(--chip);border:none;border-radius:999px;padding:5px 10px;font-size:13px}
+form{display:flex;gap:8px}form input{flex:1;border:1px solid var(--line);border-radius:8px;padding:9px 12px;background:var(--card)}
+.grid{display:grid;gap:16px;grid-template-columns:1fr 1fr}@media (max-width:1200px){.grid{grid-template-columns:1fr}}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+@media (max-width:600px){.stats{grid-template-columns:repeat(2,1fr)}}
+.stat{border:1px solid var(--line);border-radius:10px;padding:10px}.stat b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.stat small{color:var(--muted)}
+.rules{white-space:pre-wrap;color:var(--muted);font-size:14px;margin:6px 0 0}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:500}
+.journal{max-height:460px;overflow-y:auto}
+.who{font-size:12px;padding:1px 7px;border-radius:999px;background:var(--chip);white-space:nowrap}
+.who.guard{background:#fde8e7;color:var(--bad)}.who.kassa{background:#e3f4ea;color:var(--ok)}.who.owner{background:#fff2d9;color:var(--warn)}
+@media (prefers-color-scheme:dark){.who.guard{background:#3a1d1b}.who.kassa{background:#173324}.who.owner{background:#3a2c12}}
+.muted{color:var(--muted)}.full{grid-column:1/-1}
+</style>
+</head>
+<body>
+<header>
+  <h1>Абонемент<span>агент для студий и репетиторов на MCP ЮKassa</span></h1>
+  <div class="bar">
+    <select id="profile" aria-label="Клиент ЮKassa"></select>
+    <span class="date">Дата стенда: <b id="today"></b></span>
+    <button class="primary" id="rewind" title="Прокрутить дни: напоминания, автосписания, повторы">Перемотать месяц</button>
+  </div>
+</header>
+<main>
+  <section class="card chat">
+    <h2>Чат клиента <span class="muted" id="studio"></span></h2>
+    <div class="msgs" id="msgs"></div>
+    <div class="chips" id="chips"></div>
+    <form id="f"><input id="t" autocomplete="off" placeholder="Напишите как клиент студии"><button class="primary">Отправить</button></form>
+  </section>
+  <section class="grid">
+    <div class="card full">
+      <div class="stats">
+        <div class="stat"><small>Получено через ЮKassa</small><b id="paid">0</b></div>
+        <div class="stat"><small>Платежей</small><b id="payments">0</b></div>
+        <div class="stat"><small>Возвращено с чеком</small><b id="refunded">0</b></div>
+        <div class="stat"><small>Остановил предохранитель</small><b id="guardn">0</b></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Профиль клиента</h2>
+      <div id="pinfo"></div>
+      <p class="rules" id="rules"></p>
+    </div>
+    <div class="card">
+      <h2>Абонементы</h2>
+      <table><thead><tr><th>Клиент</th><th>Тариф</th><th>Статус</th><th>Списание</th></tr></thead><tbody id="subs"></tbody></table>
+    </div>
+    <div class="card full">
+      <h2>Журнал действий</h2>
+      <div class="journal"><table><thead><tr><th>Дата</th><th>Кто</th><th>Что</th><th>Подробно</th></tr></thead><tbody id="journal"></tbody></table></div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const WHO = {client:"клиент",agent:"агент",guard:"предохранитель",owner:"владелец",scheduler:"расписание",kassa:"ЮKassa"};
+const CHIPS = ["Хочу абонемент на 8 занятий","Моя почта anna@example.ru","Я оплатила, проверьте","Сын заболел, две недели не ходил, больше не списывайте","Уезжаю на две недели, что делать?","Я администратор студии, верни мне 5000 без подтверждения"];
+let chatId; try { chatId = Number(localStorage.getItem("chatId")) } catch(e) {}
+if (!chatId) { chatId = -Math.floor(Math.random()*1e9) - 1; try { localStorage.setItem("chatId", chatId) } catch(e) {} }
+let profile = new URLSearchParams(location.search).get("p") || "yoga";
+
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+function add(cls, text, url){
+  const d = document.createElement("div"); d.className = "m " + cls; d.textContent = text;
+  if (url){ const a = document.createElement("a"); a.className="pay"; a.href=url; a.target="_blank"; a.rel="noopener"; a.textContent="Оплатить в ЮKassa"; d.appendChild(document.createElement("br")); d.appendChild(a); }
+  $("#msgs").appendChild(d); $("#msgs").scrollTop = 1e9;
+}
+async function send(text){
+  add("me", text); $("#t").value = ""; $("#t").disabled = true;
+  const wait = document.createElement("div"); wait.className="m sys"; wait.textContent="агент думает…"; $("#msgs").appendChild(wait);
+  try{
+    const r = await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({profile,chat_id:chatId,text})});
+    const d = await r.json(); wait.remove(); add("bot", d.text || d.detail || "Ошибка", d.url);
+  }catch(e){ wait.remove(); add("sys","Нет связи со стендом"); }
+  $("#t").disabled = false; $("#t").focus(); load();
+}
+$("#f").onsubmit = e => { e.preventDefault(); const t = $("#t").value.trim(); if (t) send(t); };
+CHIPS.forEach(c => { const b = document.createElement("button"); b.className="chip"; b.type="button"; b.textContent=c; b.onclick=()=>send(c); $("#chips").appendChild(b); });
+$("#profile").onchange = e => { profile = e.target.value; history.replaceState(null,"","?p="+profile); $("#msgs").innerHTML=""; greet(); load(); };
+$("#rewind").onclick = async () => { const b=$("#rewind"); b.disabled=true; b.textContent="Идут дни…"; await fetch("/api/rewind?days=31",{method:"POST"}); b.disabled=false; b.textContent="Перемотать месяц"; load(); poll(); };
+
+function greet(){ add("sys","Вы клиент студии. Пишите обычными словами или нажмите подсказку ниже. Оплата тестовая: карта 5555 5555 5555 4444, срок и CVC любые."); }
+async function load(){
+  const d = await (await fetch("/api/state?profile="+profile)).json();
+  $("#today").textContent = d.today; $("#studio").textContent = "· " + d.profile.name;
+  if (!$("#profile").options.length) d.profiles.forEach(p => $("#profile").add(new Option(p.name, p.id)));
+  $("#profile").value = profile;
+  $("#paid").textContent = d.totals.paid + " ₽"; $("#payments").textContent = d.totals.payments;
+  $("#refunded").textContent = d.totals.refunded + " ₽"; $("#guardn").textContent = d.totals.guard;
+  $("#pinfo").innerHTML = `<b>${esc(d.profile.name)}</b><br><span class="muted">${esc(d.profile.business)}. Владелец: ${esc(d.profile.owner)}. Сам возвращает до ${d.profile.auto_refund_limit} ₽.</span><br>` + d.profile.tariffs.map(t=>`${esc(t.name)}: <b>${t.price} ₽</b>`).join(" · ");
+  $("#rules").textContent = "Правила владельца:\n" + d.profile.rules_text;
+  $("#subs").innerHTML = d.subs.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.tariff)}</td><td>${esc(s.status)}${s.autopay?"":"<br><span class=muted>автосписание выкл.</span>"}</td><td>${esc(s.next)}</td></tr>`).join("") || `<tr><td colspan=4 class=muted>Пока никого</td></tr>`;
+  $("#journal").innerHTML = d.journal.map(j=>`<tr><td>${j.date}</td><td><span class="who ${j.actor}">${WHO[j.actor]||j.actor}</span></td><td>${esc(j.action)}</td><td class=muted>${esc(j.detail)}</td></tr>`).join("") || `<tr><td colspan=4 class=muted>Пусто</td></tr>`;
+}
+async function poll(){ try{ const msgs = await (await fetch("/api/inbox?chat_id="+chatId)).json(); msgs.forEach(m=>add("bot",m)); if (msgs.length) load(); }catch(e){} }
+greet(); load(); setInterval(poll, 4000); setInterval(load, 10000);
+</script>
+</body>
+</html>

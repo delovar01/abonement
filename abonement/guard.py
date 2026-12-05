@@ -80,9 +80,8 @@ def plan_refund(db: DB, profile: Profile, sub, missed_lessons: int) -> RefundPla
         raise Blocked("по этому платежу уже всё возвращено")
 
     needs_owner = amount > profile.rules.auto_refund_limit
-    explanation = (
-        f"{missed_lessons} × {tariff.lesson_price} ₽ (цена занятия в тарифе «{tariff.name}») = {amount} ₽"
-        + (f", это больше {profile.rules.auto_refund_limit} ₽, нужно согласие владельца" if needs_owner else "")
+    explanation = f"{missed_lessons} × {tariff.lesson_price} ₽ (цена занятия в тарифе «{tariff.name}») = {amount} ₽" + (
+        f", это больше {profile.rules.auto_refund_limit} ₽, нужно согласие владельца" if needs_owner else ""
     )
     return RefundPlan(amount, charge["payment_id"], needs_owner, explanation)
 

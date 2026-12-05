@@ -19,7 +19,7 @@ class KassaError(Exception):
     """Сервер ЮKassa вернул ошибку на вызов инструмента."""
 
 
-def money(value: Decimal | int | float | str) -> dict:
+def money(value: Decimal | float | str) -> dict:
     return {"value": f"{Decimal(str(value)):.2f}", "currency": "RUB"}
 
 

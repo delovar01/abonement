@@ -11,7 +11,7 @@ from tests.conftest import CLIENT, OWNER
 
 
 def test_first_payment_saves_card_and_activates(active):
-    svc, kassa, sub = active
+    _svc, kassa, sub = active
     assert sub["status"] == "active"
     assert sub["payment_method_id"] == "pm-card-1"
     assert sub["next_charge_date"] == "2027-01-05"
@@ -39,7 +39,7 @@ def test_month_rewind_warns_and_charges_once(active):
 
 
 def test_no_double_charge_for_same_period(active):
-    svc, kassa, sub = active
+    svc, _kassa, sub = active
     period = date(2027, 1, 5)
     svc.autopay(sub["id"], period)
     with pytest.raises(Blocked):

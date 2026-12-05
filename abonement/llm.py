@@ -144,7 +144,11 @@ class LLM:
 
 def _to_giga(m: dict) -> dict:
     if m["role"] == "assistant" and m.get("call"):
-        out = {"role": "assistant", "content": m.get("content") or "", "function_call": {"name": m["call"]["name"], "arguments": m["call"]["args"]}}
+        out = {
+            "role": "assistant",
+            "content": m.get("content") or "",
+            "function_call": {"name": m["call"]["name"], "arguments": m["call"]["args"]},
+        }
         if m["call"].get("id"):
             out["functions_state_id"] = m["call"]["id"]
         return out
@@ -159,7 +163,13 @@ def _to_openai(m: dict) -> dict:
         return {
             "role": "assistant",
             "content": m.get("content") or "",
-            "tool_calls": [{"id": cid, "type": "function", "function": {"name": m["call"]["name"], "arguments": json.dumps(m["call"]["args"], ensure_ascii=False)}}],
+            "tool_calls": [
+                {
+                    "id": cid,
+                    "type": "function",
+                    "function": {"name": m["call"]["name"], "arguments": json.dumps(m["call"]["args"], ensure_ascii=False)},
+                }
+            ],
         }
     if m["role"] == "tool":
         return {"role": "tool", "tool_call_id": m.get("id") or "call_1", "content": m["content"]}

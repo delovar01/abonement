@@ -77,9 +77,7 @@ def load(path: Path) -> Profile:
         owner_chat_ids=_owner_ids(d.get("owner_chat_ids")),
         tax_system_code=int(d.get("tax_system_code", 1)),
         vat_code=int(d.get("vat_code", 1)),
-        tariffs={
-            t["id"]: Tariff(t["id"], t["name"], Decimal(str(t["price"])), t.get("lessons")) for t in d["tariffs"]
-        },
+        tariffs={t["id"]: Tariff(t["id"], t["name"], Decimal(str(t["price"])), t.get("lessons")) for t in d["tariffs"]},
         rules_text=d["rules_text"].strip(),
         rules=Rules(
             auto_refund_limit=Decimal(str(r["auto_refund_limit"])),

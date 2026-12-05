@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import json
 import re
+import sqlite3
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
@@ -111,7 +112,13 @@ class Service:
         today = self.db.today()
         sub_id = self.db.run(
             "INSERT INTO subscriptions(client_id, profile, tariff_id, price, lessons, status, created_at) VALUES (?,?,?,?,?,?,?)",
-            client["id"], profile_id, tariff_id, str(tariff.price), tariff.lessons, "pending", now(),
+            client["id"],
+            profile_id,
+            tariff_id,
+            str(tariff.price),
+            tariff.lessons,
+            "pending",
+            now(),
         )
         desc = f"{profile.name}: {tariff.name}"
         payment = self.kassa.call(
@@ -125,7 +132,13 @@ class Service:
         )
         self.db.run(
             "INSERT INTO charges(sub_id, period, kind, payment_id, amount, status, created_at) VALUES (?,?,?,?,?,?,?)",
-            sub_id, today.isoformat(), "first", payment["id"], str(tariff.price), "pending", now(),
+            sub_id,
+            today.isoformat(),
+            "first",
+            payment["id"],
+            str(tariff.price),
+            "pending",
+            now(),
         )
         self.db.log(profile_id, "kassa", "платёж с сохранением карты", f"{rub(tariff.price)} ₽, {payment['id']}", sub_id)
         return payment["confirmation_url"]
@@ -151,7 +164,10 @@ class Service:
         start = date.fromisoformat(ch["period"])
         self.db.run(
             "UPDATE subscriptions SET status='active', payment_method_id=?, period_start=?, next_charge_date=?, lessons_used=0 WHERE id=?",
-            method, start.isoformat(), add_month(start).isoformat(), sub["id"],
+            method,
+            start.isoformat(),
+            add_month(start).isoformat(),
+            sub["id"],
         )
         self.db.log(sub["profile"], "kassa", "оплачено, карта сохранена, чек отправлен", f"{rub(ch['amount'])} ₽", sub["id"])
         self.db.send(
@@ -168,13 +184,20 @@ class Service:
         guard.check_autopay(self.db, sub, period)
         amount = guard.charge_amount(profile, sub)
         tariff = profile.tariff(sub["tariff_id"])
-        self.db.run("DELETE FROM charges WHERE sub_id=? AND period=? AND kind='auto' AND status='canceled'", sub_id, period.isoformat())
+        self.db.run(
+            "DELETE FROM charges WHERE sub_id=? AND period=? AND kind='auto' AND status='canceled'", sub_id, period.isoformat()
+        )
         try:
             charge_id = self.db.run(
                 "INSERT INTO charges(sub_id, period, kind, amount, status, created_at) VALUES (?,?,?,?,?,?)",
-                sub_id, period.isoformat(), "auto", str(amount), "pending", now(),
+                sub_id,
+                period.isoformat(),
+                "auto",
+                str(amount),
+                "pending",
+                now(),
             )
-        except Exception:
+        except sqlite3.IntegrityError:
             raise guard.Blocked("за этот период уже есть списание, второе не делаем") from None
         try:
             payment = self.kassa.call(
@@ -197,7 +220,9 @@ class Service:
         if status == "succeeded":
             self.db.run(
                 "UPDATE subscriptions SET status='active', period_start=?, next_charge_date=?, lessons_used=0 WHERE id=?",
-                period.isoformat(), add_month(period).isoformat(), sub_id,
+                period.isoformat(),
+                add_month(period).isoformat(),
+                sub_id,
             )
             self.db.log(sub["profile"], "kassa", "автосписание прошло, чек отправлен", f"{rub(amount)} ₽", sub_id)
             self.db.send(chat, f"Списала {rub(amount)} ₽ за следующий месяц, чек на почте. Хороших занятий!")
@@ -229,10 +254,18 @@ class Service:
                 "receipt": self._receipt(profile, self.email_of(sub), f"{tariff.name}, с {fmt(period)}", amount),
             },
         )
-        self.db.run("DELETE FROM charges WHERE sub_id=? AND period=? AND kind='link' AND status='pending'", sub_id, period.isoformat())
+        self.db.run(
+            "DELETE FROM charges WHERE sub_id=? AND period=? AND kind='link' AND status='pending'", sub_id, period.isoformat()
+        )
         self.db.run(
             "INSERT INTO charges(sub_id, period, kind, payment_id, amount, status, created_at) VALUES (?,?,?,?,?,?,?)",
-            sub_id, period.isoformat(), "link", payment["id"], str(amount), "pending", now(),
+            sub_id,
+            period.isoformat(),
+            "link",
+            payment["id"],
+            str(amount),
+            "pending",
+            now(),
         )
         self.db.log(sub["profile"], "kassa", "ссылка на оплату другой картой", f"{rub(amount)} ₽", sub_id)
         return payment["confirmation_url"]
@@ -253,7 +286,8 @@ class Service:
         sub = self.sub(sub_id)
         self.db.run(
             "UPDATE subscriptions SET autopay=0, status=CASE WHEN status='past_due' THEN 'cancelled' ELSE status END, cancel_quote=? WHERE id=?",
-            quote[:500], sub_id,
+            quote[:500],
+            sub_id,
         )
         self.db.log(sub["profile"], "agent", "отказ от автосписаний принят (ст. 16.1 ЗоЗПП)", f"«{quote[:200]}»", sub_id)
 
@@ -272,9 +306,13 @@ class Service:
         nxt = date.fromisoformat(sub["next_charge_date"]) + timedelta(days=days) if sub["next_charge_date"] else None
         self.db.run(
             "UPDATE subscriptions SET status='paused', paused_until=?, next_charge_date=? WHERE id=?",
-            until.isoformat(), nxt.isoformat() if nxt else None, sub_id,
+            until.isoformat(),
+            nxt.isoformat() if nxt else None,
+            sub_id,
         )
-        self.db.log(sub["profile"], "agent", "пауза", f"до {fmt(until)}, списание сдвинуто на {fmt(nxt) if nxt else 'нет'}", sub_id)
+        self.db.log(
+            sub["profile"], "agent", "пауза", f"до {fmt(until)}, списание сдвинуто на {fmt(nxt) if nxt else 'нет'}", sub_id
+        )
         return until
 
     # ---------- перерасчёт ----------
@@ -286,7 +324,10 @@ class Service:
         if plan.needs_owner:
             approval_id = self.db.run(
                 "INSERT INTO approvals(profile, sub_id, kind, amount, payload, created_at) VALUES (?,?,?,?,?,?)",
-                profile.id, sub_id, "refund", str(plan.amount),
+                profile.id,
+                sub_id,
+                "refund",
+                str(plan.amount),
                 json.dumps({"payment_id": plan.payment_id, "missed": missed_lessons, "reason": reason[:300]}, ensure_ascii=False),
                 now(),
             )
@@ -307,7 +348,12 @@ class Service:
         profile = self.profiles[sub["profile"]]
         rid = self.db.run(
             "INSERT INTO refunds(sub_id, payment_id, amount, status, reason, created_at) VALUES (?,?,?,?,?,?)",
-            sub["id"], payment_id, str(amount), "pending", reason[:300], now(),
+            sub["id"],
+            payment_id,
+            str(amount),
+            "pending",
+            reason[:300],
+            now(),
         )
         r = self.kassa.call(
             "create_refund",
@@ -338,12 +384,16 @@ class Service:
         if not approve:
             self.db.run("UPDATE approvals SET status='rejected' WHERE id=?", approval_id)
             self.db.log(profile.id, "owner", "возврат отклонён владельцем", f"{rub(appr['amount'])} ₽", sub["id"])
-            self.db.send(chat, f"{profile.owner_name} посмотрела вашу просьбу и не одобрила возврат. Если есть вопросы, напишите, передам.")
+            self.db.send(
+                chat, f"{profile.owner_name} посмотрела вашу просьбу и не одобрила возврат. Если есть вопросы, напишите, передам."
+            )
             return "отклонено"
         self.db.run("UPDATE approvals SET status='approved' WHERE id=?", approval_id)
         self.db.log(profile.id, "owner", "возврат одобрен владельцем", f"{rub(appr['amount'])} ₽", sub["id"])
         status = self._refund(sub, Decimal(appr["amount"]), payload["payment_id"], payload["reason"])
-        self.db.send(chat, f"Вернула {rub(appr['amount'])} ₽ на карту, чек на возврат придёт на почту. Деньги обычно приходят за 1–3 дня.")
+        self.db.send(
+            chat, f"Вернула {rub(appr['amount'])} ₽ на карту, чек на возврат придёт на почту. Деньги обычно приходят за 1–3 дня."
+        )
         return f"возврат {rub(appr['amount'])} ₽: {status}"
 
 
