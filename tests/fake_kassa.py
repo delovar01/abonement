@@ -28,6 +28,8 @@ class FakeKassa:
                 status = "canceled" if args["payment_method_id"] in self.declined_methods else "succeeded"
                 p = {"id": pid, "status": status, "amount": args["amount"], "payment_method_id": args["payment_method_id"]}
                 p["description"] = args.get("description")
+                if status == "canceled":
+                    p["cancellation_details"] = {"party": "payment_network", "reason": "insufficient_funds"}
             else:
                 p = {"id": pid, "status": "pending", "amount": args["amount"], "confirmation_url": f"https://pay.test/{pid}"}
             self.payments[pid] = p

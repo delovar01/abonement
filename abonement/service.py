@@ -245,13 +245,21 @@ class Service:
             )
             status = payment["status"]
             if status == "pending":
-                status = self.kassa.call("get_payment", {"id": payment["id"]}).get("status", status)
+                payment = self.kassa.call("get_payment", {"id": payment["id"]}) or payment
+                status = payment.get("status", status)
         except NETWORK as e:
             # Неизвестно, создан ли платёж. Помечаем «error»: следующая попытка сначала ищет его в кассе.
             self.db.run("UPDATE charges SET status='error', reason=? WHERE id=?", str(e)[:200], charge_id)
             self.db.log(sub["profile"], "kassa", "нет ответа кассы на автоплатёж, повторим завтра", str(e)[:200], sub_id)
             return "error"
-        self.db.run("UPDATE charges SET payment_id=?, status=? WHERE id=?", payment["id"], status, charge_id)
+        reason = (payment.get("cancellation_details") or {}).get("reason")
+        self.db.run(
+            "UPDATE charges SET payment_id=?, status=?, reason=? WHERE id=?",
+            payment["id"],
+            status,
+            DECLINE_RU.get(reason, reason),
+            charge_id,
+        )
         chat = self.chat_of(sub)
         if status == "succeeded":
             self._paid_period(sub, period, amount)
@@ -528,6 +536,17 @@ class Service:
         )
         return f"возврат {rub(appr['amount'])} ₽: {status}"
 
+
+# Причины отказа банка из cancellation_details ЮKassa, словами для владельца.
+DECLINE_RU = {
+    "insufficient_funds": "на карте не хватило денег",
+    "card_expired": "истёк срок карты",
+    "permission_revoked": "клиент отозвал разрешение на автосписания",
+    "payment_method_restricted": "карта заблокирована",
+    "general_decline": "банк отклонил без объяснения причин",
+    "fraud_suspected": "банк заподозрил мошенничество",
+    "issuer_unavailable": "банк карты не ответил",
+}
 
 STATUS_RU = {
     "pending": "ждёт оплаты",

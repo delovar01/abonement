@@ -153,13 +153,20 @@ class Agent:
         ]
 
         answer = ""
+        seen: set[tuple[str, str]] = set()
         for _ in range(MAX_STEPS):
             reply = self.llm.chat(messages, TOOLS)
             if not reply.calls:
                 answer = reply.text.strip()
                 break
             call = reply.calls[0]
-            result = self._run(profile_id, chat_id, call.name, call.args, text)
+            sig = (call.name, json.dumps(call.args, sort_keys=True, ensure_ascii=False))
+            if sig in seen:
+                # Модель иногда зовёт одну и ту же функцию по кругу. Деньги второй раз не трогаем, просим ответить.
+                result = {"note": "Данные уже получены выше. Ответь клиенту по ним, без извинений."}
+            else:
+                seen.add(sig)
+                result = self._run(profile_id, chat_id, call.name, call.args, text)
             url = result.get("payment_url", url)
             messages.append(
                 {"role": "assistant", "content": reply.text, "call": {"name": call.name, "args": call.args, "id": call.id}}
@@ -182,17 +189,23 @@ class Agent:
         self._remember(profile.id, key, "user", text)
         messages = [{"role": "system", "content": owner_prompt(svc, profile)}, *history, {"role": "user", "content": text}]
         answer = ""
+        seen: set[tuple[str, str]] = set()
         for _ in range(MAX_STEPS):
             reply = self.llm.chat(messages, OWNER_TOOLS)
             if not reply.calls:
                 answer = reply.text.strip()
                 break
             call = reply.calls[0]
-            svc.db.log(profile.id, "agent", f"вызов {call.name}", json.dumps(call.args, ensure_ascii=False)[:300])
-            try:
-                result = run_owner_tool(svc, profile, chat_id, call.name, call.args)
-            except (KassaError, ValueError, KeyError) as e:
-                result = {"error": str(e)[:200]}
+            sig = (call.name, json.dumps(call.args, sort_keys=True, ensure_ascii=False))
+            if sig in seen:
+                result = {"note": "Данные уже получены выше. Ответь владельцу по ним, без извинений."}
+            else:
+                seen.add(sig)
+                svc.db.log(profile.id, "agent", f"вызов {call.name}", json.dumps(call.args, ensure_ascii=False)[:300])
+                try:
+                    result = run_owner_tool(svc, profile, chat_id, call.name, call.args)
+                except (KassaError, ValueError, KeyError) as e:
+                    result = {"error": str(e)[:200]}
             messages.append(
                 {"role": "assistant", "content": reply.text, "call": {"name": call.name, "args": call.args, "id": call.id}}
             )

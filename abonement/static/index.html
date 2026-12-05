@@ -108,23 +108,30 @@ function add(cls, text, url, buttons){
     const box = document.createElement("div"); box.className = "acts";
     buttons.flat().forEach(([label, data]) => {
       const m = /^appr:(\d+):(yes|no)$/.exec(data); if (!m) return;
-      const b = document.createElement("button"); b.type="button"; b.textContent = label;
-      b.onclick = async () => { box.querySelectorAll("button").forEach(x=>x.disabled=true);
-        const r = await (await fetch("/api/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({approval_id:+m[1],approve:m[2]==="yes"})})).json();
-        add("sys", r.text || r.detail || "готово"); load(); };
+      const b = document.createElement("button"); b.type="button"; b.textContent = label; b.dataset.appr = m[1] + ":" + m[2];
       box.appendChild(b);
     });
     d.appendChild(box);
   }
-  $("#msgs").appendChild(d); $("#msgs").scrollTop = 1e9;
+  $("#msgs").appendChild(d); $("#msgs").scrollTop = 1e9; saveChat();
 }
+// Переписка живёт в sessionStorage: клиент уходит на страницу оплаты и возвращается к тому же чату.
+const chatKey = () => "chat:" + role + ":" + profile;
+function saveChat(){ try { sessionStorage.setItem(chatKey(), $("#msgs").innerHTML) } catch(e) {} }
+function restoreChat(){ let h = null; try { h = sessionStorage.getItem(chatKey()) } catch(e) {} if (h) { $("#msgs").innerHTML = h; $("#msgs").scrollTop = 1e9; return true } return false; }
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button[data-appr]"); if (!b || b.disabled) return;
+  const [id, ans] = b.dataset.appr.split(":"); b.parentElement.querySelectorAll("button").forEach(x => { x.disabled = true; x.setAttribute("disabled", "") });
+  const r = await (await fetch("/api/decide",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({approval_id:+id,approve:ans==="yes"})})).json();
+  add("sys", r.text || r.detail || "готово"); load();
+});
 function chips(){ $("#chips").innerHTML=""; CHIPS[role].forEach(c => { const b = document.createElement("button"); b.className="chip"; b.type="button"; b.textContent=c; b.onclick=()=>send(c); $("#chips").appendChild(b); }); }
 function setRole(r){
   if (r === "owner" && !ownerId) return;
   role = r; chatId = r === "owner" ? ownerId : clientId;
   $("#asClient").classList.toggle("on", r==="client"); $("#asOwner").classList.toggle("on", r==="owner");
   $("#t").placeholder = r === "owner" ? "Спросите как владелец студии" : "Напишите как клиент студии";
-  $("#msgs").innerHTML = ""; greet(); chips();
+  $("#msgs").innerHTML = ""; if (!restoreChat()) greet(); chips();
 }
 $("#asClient").onclick = () => setRole("client"); $("#asOwner").onclick = () => setRole("owner");
 async function send(text){
@@ -137,7 +144,7 @@ async function send(text){
   $("#t").disabled = false; $("#t").focus(); load();
 }
 $("#f").onsubmit = e => { e.preventDefault(); const t = $("#t").value.trim(); if (t) send(t); };
-$("#profile").onchange = e => { profile = e.target.value; history.replaceState(null,"","?p="+profile); $("#msgs").innerHTML=""; greet(); load(); };
+$("#profile").onchange = e => { profile = e.target.value; history.replaceState(null,"","?p="+profile); $("#msgs").innerHTML=""; if (!restoreChat()) greet(); load(); };
 $("#demo").onclick = async () => { const b=$("#demo"); b.disabled=true; b.textContent="Готовлю…"; const r = await (await fetch("/api/demo",{method:"POST"})).json(); b.disabled=false; b.textContent="Подготовить демо"; if (r.error) add("sys", r.error); load(); };
 $("#rewind").onclick = async () => { const b=$("#rewind"); b.disabled=true; b.textContent="Идут дни…"; await fetch("/api/rewind?days=31",{method:"POST"}); b.disabled=false; b.textContent="Перемотать месяц"; load(); poll(); };
 
@@ -158,8 +165,8 @@ async function load(){
   $("#subs").innerHTML = d.subs.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.tariff)}</td><td>${esc(s.status)}${s.autopay?"":"<br><span class=muted>автосписание выкл.</span>"}</td><td>${esc(s.next)}</td></tr>`).join("") || `<tr><td colspan=4 class=muted>Пока никого</td></tr>`;
   $("#journal").innerHTML = d.journal.map(j=>`<tr><td>${j.date}</td><td><span class="who ${j.actor}">${WHO[j.actor]||j.actor}</span></td><td>${esc(j.action)}</td><td class=muted>${esc(j.detail)}</td></tr>`).join("") || `<tr><td colspan=4 class=muted>Пусто</td></tr>`;
 }
-async function poll(){ try{ const msgs = await (await fetch("/api/inbox?chat_id="+chatId)).json(); msgs.forEach(m=>add("bot",m.text,null,m.buttons)); if (msgs.length) load(); }catch(e){} }
-greet(); chips(); load(); setInterval(poll, 4000); setInterval(load, 10000);
+async function poll(){ try{ const msgs = await (await fetch("/api/inbox?chat_id="+chatId+"&profile="+profile)).json(); msgs.forEach(m=>add("bot",m.text,null,m.buttons)); if (msgs.length) load(); }catch(e){} }
+if (!restoreChat()) greet(); chips(); load(); setInterval(poll, 4000); setInterval(load, 10000);
 </script>
 </body>
 </html>

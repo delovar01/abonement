@@ -111,11 +111,15 @@ async def demo_seed():
 
 
 @app.get("/api/inbox")
-async def inbox(chat_id: int):
+async def inbox(chat_id: int, profile: str = ""):
     """Сообщения, которые сервис сам отправил гостю стенда (напоминания, чеки, отказы карты)."""
     if chat_id >= 0:
         raise HTTPException(400)
     rows = db.all("SELECT id, text, buttons FROM outbox WHERE chat_id=? AND sent=0 ORDER BY id", chat_id)
+    if profile in svc.profiles:
+        # Владелец стенда один на все студии: сообщения другой студии ждут, пока откроют её.
+        others = [p.name for pid, p in svc.profiles.items() if pid != profile]
+        rows = [r for r in rows if not any(r["text"].startswith(name) for name in others)]
     for r in rows:
         db.run("UPDATE outbox SET sent=1 WHERE id=?", r["id"])
     await asyncio.to_thread(_refresh_guest, chat_id)

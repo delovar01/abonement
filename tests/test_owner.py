@@ -19,6 +19,7 @@ def test_debtors_after_declined_card(active):
     scheduler.rewind(svc, 31)
     r = run_owner_tool(svc, svc.profiles["yoga"], OWNER, "debtors", {})
     assert [d["client"] for d in r["debtors"]] == ["Ольга"]
+    assert r["debtors"][0]["reason"] == "на карте не хватило денег"
 
 
 def test_owner_decides_in_chat_but_client_cannot(active):
@@ -90,3 +91,28 @@ def test_weekly_digest_comes_without_asking(active):
     assert len(digests) >= 4
     assert any("Не оплатили: Ольга" in d for d in digests)
     assert any("предупредил о списании: 1" in d for d in digests)
+
+
+class LoopingLLM:
+    """Модель, которая зовёт одну функцию по кругу и отвечает, только когда её остановили."""
+
+    def __init__(self, name):
+        self.name, self.calls = name, 0
+
+    def chat(self, messages, tools):
+        from abonement.llm import Call, Reply
+
+        if "уже получены" in messages[-1].get("content", ""):
+            return Reply("Не заплатил Игорь.")
+        self.calls += 1
+        return Reply("", [Call(self.name, {}, str(self.calls))])
+
+
+def test_repeated_call_runs_once(active):
+    from abonement.agent import Agent
+
+    svc, _, _sub = active
+    llm = LoopingLLM("debtors")
+    answer = Agent(svc, llm).handle("yoga", OWNER, "Владелец", "Кто не заплатил?")
+    assert answer["text"] == "Не заплатил Игорь."
+    assert svc.db.one("SELECT COUNT(*) AS n FROM journal WHERE action='вызов debtors'")["n"] == 1
