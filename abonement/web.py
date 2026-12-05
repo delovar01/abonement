@@ -22,6 +22,7 @@ from .service import STATUS_RU, Service, fmt, rub
 log = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
 STATIC = Path(__file__).resolve().parent / "static"
 
 db = DB(config.DB_PATH)
