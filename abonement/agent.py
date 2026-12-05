@@ -169,6 +169,7 @@ class Agent:
             answer = "Секунду, уточню у владельца и вернусь."
         if url and url in answer:
             answer = re.sub(r"\s*[:\-]?\s*\(?\s*" + re.escape(url) + r"\s*\)?", "", answer).strip()
+        answer = answer.replace(" — ", ": ").replace("—", "-")  # модель любит длинное тире, клиенту оно ни к чему
         self._remember(profile_id, chat_id, "assistant", answer)
         return {"text": answer, "url": url}
 
