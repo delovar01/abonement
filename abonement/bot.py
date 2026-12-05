@@ -27,7 +27,7 @@ class Bot:
         self.app.add_handler(CommandHandler("studio", self.studio))
         self.app.add_handler(CommandHandler("dolgi", self.debtors))
         self.app.add_handler(CallbackQueryHandler(self.button))
-        self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.message))
+        self.app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND, self.message))
         jq = self.app.job_queue
         jq.run_repeating(self.flush_outbox, interval=1.5, first=2)
         jq.run_repeating(self.poll_payments, interval=8, first=5)

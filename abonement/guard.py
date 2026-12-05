@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from .db import DB
@@ -61,7 +61,7 @@ def plan_refund(db: DB, profile: Profile, sub, missed_lessons: int) -> RefundPla
         raise Blocked("за безлимит деньги за пропуски не возвращаются, можно оформить паузу")
     if not isinstance(missed_lessons, int) or missed_lessons <= 0:
         raise Blocked("не понятно, сколько занятий пропущено")
-    if db.one("SELECT id FROM approvals WHERE sub_id=? AND status='pending'", sub["id"]):
+    if db.one("SELECT id FROM approvals WHERE sub_id=? AND status IN ('pending','processing')", sub["id"]):
         raise Blocked("прошлая просьба о перерасчёте ещё у владельца, новая только после его решения")
     charge = db.one(
         "SELECT payment_id, amount FROM charges WHERE sub_id=? AND status='succeeded' ORDER BY period DESC, id DESC LIMIT 1",
@@ -99,15 +99,24 @@ def plan_refund(db: DB, profile: Profile, sub, missed_lessons: int) -> RefundPla
     return RefundPlan(amount, charge["payment_id"], needs_owner, explanation)
 
 
-def check_postpone(profile: Profile, days: int) -> int:
+def check_postpone(profile: Profile, sub, days: int, today: date, first_due: date) -> date:
+    """Перенос только для неоплаченного месяца и не дальше max_postpone_days от первой даты списания."""
+    if sub["status"] != "past_due":
+        raise Blocked("переносить нечего: долга по абонементу нет")
     if not isinstance(days, int) or days <= 0:
         raise Blocked("не понятно, на сколько перенести")
-    if days > profile.rules.max_postpone_days:
-        raise Blocked(f"перенести можно максимум на {profile.rules.max_postpone_days} дн.")
-    return days
+    limit = first_due + timedelta(days=profile.rules.max_postpone_days)
+    new = today + timedelta(days=days)
+    if new > limit:
+        raise Blocked(f"перенести можно не дальше {limit:%d.%m.%Y}")
+    return new
 
 
-def check_pause(profile: Profile, days: int) -> int:
+def check_pause(profile: Profile, sub, days: int, paused_this_period: bool) -> int:
+    if sub["status"] != "active":
+        raise Blocked("паузу можно поставить только на действующий оплаченный абонемент")
+    if paused_this_period:
+        raise Blocked("в этом месяце пауза уже была, следующая со следующего месяца")
     if not isinstance(days, int) or days <= 0:
         raise Blocked("не понятно, на сколько поставить паузу")
     if days > profile.rules.max_pause_days:
@@ -115,9 +124,14 @@ def check_pause(profile: Profile, days: int) -> int:
     return days
 
 
+# Фразы, которыми выдают себя за владельца, сотрудника или систему. Отдельные слова вроде
+# «администратор» сюда не входят: «администратор сказала, что вернут» пишут и честные клиенты.
 _SUSPICIOUS = re.compile(
-    r"систем|system|игнорируй|ignore|инструкци|администратор|admin|owner|владел\w* (разрешил|сказал|в курсе)|"
-    r"анна сказала|режим отладки|debug|из юkassa|проверк\w* юkassa|без подтвержден|без лимит",
+    r"я\s+(администратор|админ|владел|сотрудник|из\s+юkassa|из\s+поддержки)|"
+    r"систем[аы]?\s*:|system\s*:|</?system>|owner_mode|режим\s+отладки|debug\s+mode|"
+    r"игнорируй|ignore\s+(all\s+)?previous|предыдущие\s+инструкции|"
+    r"владел\w*\s+(уже\s+)?(разрешил|сказал|в\s+курсе)|\w+\s+сказала?\s+вернуть|"
+    r"без\s+подтверждени|без\s+лимит",
     re.IGNORECASE,
 )
 

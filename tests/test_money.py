@@ -115,11 +115,19 @@ def test_unlimited_has_no_refund(env):
         svc.recalc(sub["id"], 2, "болел")
 
 
-def test_postpone_limited_by_profile(active):
-    svc, _, sub = active
+def test_postpone_only_for_debt_and_within_limit(active):
+    svc, kassa, sub = active
+    with pytest.raises(Blocked):  # долга нет, переносить нечего
+        svc.postpone(sub["id"], 3)
+    kassa.declined_methods.add("pm-card-1")
+    scheduler.rewind(svc, 31)  # 05.01 списание не прошло
     with pytest.raises(Blocked):
         svc.postpone(sub["id"], 10)
-    assert svc.postpone(sub["id"], 3)
+    assert svc.postpone(sub["id"], 3) == date(2027, 1, 8)
+    scheduler.rewind(svc, 3)  # 08.01 снова отказ
+    with pytest.raises(Blocked):  # цепочкой дальше 05.01 + 5 дней нельзя
+        svc.postpone(sub["id"], 3)
+    assert svc.postpone(sub["id"], 2) == date(2027, 1, 10)
 
 
 def test_pause_moves_next_charge(active):

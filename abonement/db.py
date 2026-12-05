@@ -131,6 +131,21 @@ class DB:
         with self._lock:
             return self.conn.execute(sql, args).lastrowid
 
+    def update(self, sql: str, *args) -> int:
+        """UPDATE/DELETE, возвращает число затронутых строк: на нём держатся атомарные переходы статусов."""
+        with self._lock:
+            return self.conn.execute(sql, args).rowcount
+
+    def get(self, key: str) -> str | None:
+        row = self.one("SELECT value FROM settings WHERE key=?", key)
+        return row["value"] if row else None
+
+    def put(self, key: str, value: str | None) -> None:
+        if value is None:
+            self.run("DELETE FROM settings WHERE key=?", key)
+        else:
+            self.run("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", key, value)
+
     # Часы стенда: дату можно перематывать, чтобы показать месяц за минуту.
     def today(self) -> date:
         row = self.one("SELECT value FROM settings WHERE key='today'")

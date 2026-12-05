@@ -14,7 +14,7 @@ from .guard import Blocked
 from .kassa import KassaError
 from .llm import LLM
 from .owner import OWNER_TOOLS, owner_prompt, run_owner_tool
-from .service import Service, rub
+from .service import NETWORK, Service, rub
 
 log = logging.getLogger(__name__)
 
@@ -250,6 +250,6 @@ class Agent:
         except Blocked as e:
             svc.db.log(profile_id, "guard", f"заблокировано: {name}", str(e), sub_id)
             return {"blocked": str(e)}
-        except (KassaError, ValueError, KeyError) as e:
+        except (*NETWORK, ValueError, KeyError) as e:
             log.exception("ошибка %s", name)
             return {"error": str(e)[:200]}

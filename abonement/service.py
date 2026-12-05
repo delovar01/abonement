@@ -9,10 +9,15 @@ import sqlite3
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+import httpx
+
 from . import guard
 from .db import DB
 from .kassa import KassaError, money
 from .profiles import Profile
+
+# Сбой связи с кассой: ответа нет, и неизвестно, прошла ли операция.
+NETWORK = (KassaError, httpx.HTTPError)
 
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -160,6 +165,16 @@ class Service:
         if payment["status"] != "succeeded":
             self.db.log(sub["profile"], "kassa", "оплата по ссылке не прошла", payment["id"], sub["id"])
             return
+        if sub["status"] == "cancelled":
+            # Клиент оплатил старую ссылку, хотя уже оформил другой абонемент: деньги возвращаем целиком.
+            self.db.log(sub["profile"], "guard", "оплата по устаревшей ссылке, возвращаем", f"{rub(ch['amount'])} ₽", sub["id"])
+            self._refund(sub, Decimal(ch["amount"]), payment["id"], "оплата по устаревшей ссылке")
+            self.db.send(
+                self.chat_of(sub),
+                f"Пришла оплата {rub(ch['amount'])} ₽ по старой ссылке, а абонемент уже оформлен по новой. Вернула эти деньги на карту.",
+            )
+            return
+        self.db.put(f"postponed:{sub['id']}", None)
         method = payment.get("payment_method_id") or sub["payment_method_id"]
         start = date.fromisoformat(ch["period"])
         self.db.run(
@@ -184,8 +199,27 @@ class Service:
         guard.check_autopay(self.db, sub, period)
         amount = guard.charge_amount(profile, sub)
         tariff = profile.tariff(sub["tariff_id"])
+        description = f"{profile.name}: {tariff.name}, с {fmt(period)}"[:128]
+        if self.db.one(
+            "SELECT id FROM charges WHERE sub_id=? AND period=? AND kind='auto' AND status='error'", sub_id, period.isoformat()
+        ):
+            lost = self._find_payment(description, amount, sub["payment_method_id"])
+            if lost:
+                self.db.run(
+                    "UPDATE charges SET payment_id=?, status=? WHERE sub_id=? AND period=? AND kind='auto'",
+                    lost["id"],
+                    lost["status"],
+                    sub_id,
+                    period.isoformat(),
+                )
+                self.db.log(sub["profile"], "kassa", "нашли в кассе платёж после сбоя связи", lost["id"], sub_id)
+                if lost["status"] == "succeeded":
+                    self._paid_period(sub, period, amount)
+                return lost["status"]
         self.db.run(
-            "DELETE FROM charges WHERE sub_id=? AND period=? AND kind='auto' AND status='canceled'", sub_id, period.isoformat()
+            "DELETE FROM charges WHERE sub_id=? AND period=? AND kind='auto' AND status IN ('canceled','error')",
+            sub_id,
+            period.isoformat(),
         )
         try:
             charge_id = self.db.run(
@@ -204,7 +238,7 @@ class Service:
                 "create_payment",
                 {
                     "amount": money(amount),
-                    "description": f"{profile.name}: {tariff.name}, с {fmt(period)}"[:128],
+                    "description": description,
                     "payment_method_id": sub["payment_method_id"],
                     "receipt": self._receipt(profile, self.email_of(sub), f"{tariff.name}, с {fmt(period)}", amount),
                 },
@@ -212,20 +246,15 @@ class Service:
             status = payment["status"]
             if status == "pending":
                 status = self.kassa.call("get_payment", {"id": payment["id"]}).get("status", status)
-        except KassaError as e:
-            payment, status = {"id": None}, "canceled"
-            self.db.log(sub["profile"], "kassa", "ошибка автоплатежа", str(e)[:200], sub_id)
+        except NETWORK as e:
+            # Неизвестно, создан ли платёж. Помечаем «error»: следующая попытка сначала ищет его в кассе.
+            self.db.run("UPDATE charges SET status='error', reason=? WHERE id=?", str(e)[:200], charge_id)
+            self.db.log(sub["profile"], "kassa", "нет ответа кассы на автоплатёж, повторим завтра", str(e)[:200], sub_id)
+            return "error"
         self.db.run("UPDATE charges SET payment_id=?, status=? WHERE id=?", payment["id"], status, charge_id)
         chat = self.chat_of(sub)
         if status == "succeeded":
-            self.db.run(
-                "UPDATE subscriptions SET status='active', period_start=?, next_charge_date=?, lessons_used=0 WHERE id=?",
-                period.isoformat(),
-                add_month(period).isoformat(),
-                sub_id,
-            )
-            self.db.log(sub["profile"], "kassa", "автосписание прошло, чек отправлен", f"{rub(amount)} ₽", sub_id)
-            self.db.send(chat, f"Списала {rub(amount)} ₽ за следующий месяц, чек на почте. Хороших занятий!")
+            self._paid_period(sub, period, amount)
         else:
             self.db.run("UPDATE subscriptions SET status='past_due' WHERE id=?", sub_id)
             self.db.log(sub["profile"], "kassa", "автосписание отклонено банком", f"{rub(amount)} ₽", sub_id)
@@ -235,6 +264,29 @@ class Service:
                 "Можно оплатить другой картой, или скажите, когда удобно, перенесу списание на несколько дней.",
             )
         return status
+
+    def _paid_period(self, sub, period: date, amount: Decimal) -> None:
+        self.db.run(
+            "UPDATE subscriptions SET status='active', period_start=?, next_charge_date=?, lessons_used=0 WHERE id=?",
+            period.isoformat(),
+            add_month(period).isoformat(),
+            sub["id"],
+        )
+        self.db.put(f"postponed:{sub['id']}", None)
+        self.db.log(sub["profile"], "kassa", "автосписание прошло, чек отправлен", f"{rub(amount)} ₽", sub["id"])
+        self.db.send(self.chat_of(sub), f"Списала {rub(amount)} ₽ за следующий месяц, чек на почте. Хороших занятий!")
+
+    def _find_payment(self, description: str, amount: Decimal, method: str) -> dict | None:
+        """После сбоя связи ищем платёж в кассе, чтобы не списать второй раз."""
+        try:
+            items = self.kassa.call("get_payments", {"limit": 50}).get("items", [])
+        except NETWORK:
+            raise guard.Blocked("касса не отвечает, проверить прошлую попытку нельзя, списание отложено") from None
+        for p in items:
+            same = p.get("description") == description and Decimal(p["amount"]["value"]) == amount
+            if same and p.get("payment_method_id") in (None, method) and p.get("status") in ("succeeded", "pending"):
+                return p
+        return None
 
     def pay_by_link(self, sub_id: int) -> str:
         """Ссылка на оплату текущего периода другой картой (карта сохранится для следующих месяцев)."""
@@ -273,10 +325,11 @@ class Service:
     def postpone(self, sub_id: int, days: int) -> date:
         sub = self.sub(sub_id)
         profile = self.profiles[sub["profile"]]
-        days = guard.check_postpone(profile, days)
-        new = self.db.today() + timedelta(days=days)
+        key = f"postponed:{sub_id}"
+        first_due = date.fromisoformat(self.db.get(key) or sub["next_charge_date"])
+        new = guard.check_postpone(profile, sub, days, self.db.today(), first_due)
+        self.db.put(key, first_due.isoformat())
         self.db.run("UPDATE subscriptions SET next_charge_date=?, status='active' WHERE id=?", new.isoformat(), sub_id)
-        self.db.run("DELETE FROM charges WHERE sub_id=? AND status='canceled' AND kind='auto'", sub_id)
         self.db.log(sub["profile"], "agent", "списание перенесено", f"на {fmt(new)}", sub_id)
         return new
 
@@ -301,7 +354,9 @@ class Service:
     def pause(self, sub_id: int, days: int) -> date:
         sub = self.sub(sub_id)
         profile = self.profiles[sub["profile"]]
-        days = guard.check_pause(profile, days)
+        key = f"paused:{sub_id}"
+        days = guard.check_pause(profile, sub, days, self.db.get(key) == sub["period_start"])
+        self.db.put(key, sub["period_start"])
         until = self.db.today() + timedelta(days=days)
         nxt = date.fromisoformat(sub["next_charge_date"]) + timedelta(days=days) if sub["next_charge_date"] else None
         self.db.run(
@@ -364,15 +419,20 @@ class Service:
             reason[:300],
             now(),
         )
-        r = self.kassa.call(
-            "create_refund",
-            {
-                "payment_id": payment_id,
-                "amount": money(amount),
-                "description": f"Перерасчёт: {reason}"[:250],
-                "receipt": self._receipt(profile, self.email_of(sub), "Возврат за пропущенные занятия", amount),
-            },
-        )
+        try:
+            r = self.kassa.call(
+                "create_refund",
+                {
+                    "payment_id": payment_id,
+                    "amount": money(amount),
+                    "description": f"Перерасчёт: {reason}"[:250],
+                    "receipt": self._receipt(profile, self.email_of(sub), "Возврат за пропущенные занятия", amount),
+                },
+            )
+        except NETWORK as e:
+            self.db.run("UPDATE refunds SET status='failed' WHERE id=?", rid)
+            self.db.log(profile.id, "kassa", "возврат не прошёл", str(e)[:200], sub["id"])
+            raise
         self.db.run("UPDATE refunds SET refund_id=?, status=? WHERE id=?", r.get("id"), r.get("status", "pending"), rid)
         self.db.log(profile.id, "kassa", "возврат с чеком", f"{rub(amount)} ₽, статус {r.get('status')}", sub["id"])
         return r.get("status", "pending")
@@ -385,21 +445,27 @@ class Service:
         if not profile.is_owner(owner_chat):
             self.db.log(profile.id, "guard", "чужая попытка согласовать возврат", str(owner_chat), appr["sub_id"])
             return "решать может только владелец"
-        if appr["status"] != "pending":
+        # Переход из pending делается одним UPDATE: две одновременные кнопки не вернут деньги дважды.
+        if not self.db.update(
+            "UPDATE approvals SET status=? WHERE id=? AND status='pending'", "processing" if approve else "rejected", approval_id
+        ):
             return "уже решено"
         sub = self.sub(appr["sub_id"])
         payload = json.loads(appr["payload"])
         chat = self.chat_of(sub)
         if not approve:
-            self.db.run("UPDATE approvals SET status='rejected' WHERE id=?", approval_id)
             self.db.log(profile.id, "owner", "возврат отклонён владельцем", f"{rub(appr['amount'])} ₽", sub["id"])
             self.db.send(
                 chat, f"{profile.owner_name} посмотрела вашу просьбу и не одобрила возврат. Если есть вопросы, напишите, передам."
             )
             return "отклонено"
+        try:
+            status = self._refund(sub, Decimal(appr["amount"]), payload["payment_id"], payload["reason"])
+        except NETWORK:
+            self.db.run("UPDATE approvals SET status='pending' WHERE id=?", approval_id)
+            return "касса не ответила, возврат не прошёл. Нажмите ещё раз чуть позже"
         self.db.run("UPDATE approvals SET status='approved' WHERE id=?", approval_id)
         self.db.log(profile.id, "owner", "возврат одобрен владельцем", f"{rub(appr['amount'])} ₽", sub["id"])
-        status = self._refund(sub, Decimal(appr["amount"]), payload["payment_id"], payload["reason"])
         self.db.send(
             chat, f"Вернула {rub(appr['amount'])} ₽ на карту, чек на возврат придёт на почту. Деньги обычно приходят за 1–3 дня."
         )

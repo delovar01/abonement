@@ -41,9 +41,12 @@ class KassaMCP:
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
         resp = self._http.post(self.url, json=body, headers=headers)
-        if resp.status_code in (400, 404) and self._session_id and body.get("method") != "initialize":
+        # 404 по протоколу MCP значит «сессия забыта». 400 считаем тем же, только если сервер говорит о сессии.
+        lost = resp.status_code == 404 or (resp.status_code == 400 and "session" in resp.text.lower())
+        if lost and self._session_id and body.get("method") != "initialize":
             raise _SessionLost
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise KassaError(f"HTTP {resp.status_code}: {resp.text[:300]}")
         if sid := resp.headers.get("Mcp-Session-Id"):
             self._session_id = sid
         if "id" not in body:
