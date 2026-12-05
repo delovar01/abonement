@@ -10,6 +10,7 @@ import logging
 from datetime import date, timedelta
 
 from .guard import Blocked
+from .owner import weekly_digest
 from .service import Service, fmt, rub
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,17 @@ def tick(svc: Service, day: date) -> None:
             # Сбой на одном абонементе не должен оставить остальных без предупреждений и списаний.
             log.exception("расписание, абонемент %s", sub["id"])
             db.log(sub["profile"], "scheduler", "сбой, повторим завтра", str(e)[:200], sub["id"])
+
+    for profile in svc.profiles.values():
+        try:
+            text = weekly_digest(svc, profile, day)
+        except Exception:
+            log.exception("сводка владельцу %s", profile.id)
+            continue
+        if text:
+            for owner in profile.owner_chat_ids:
+                db.send(owner, text)
+            db.log(profile.id, "agent", "сводка владельцу за неделю", text.splitlines()[1][:200])
 
 
 def _tick_one(svc: Service, sub, day: date) -> None:

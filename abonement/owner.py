@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
+from .guard import Blocked
 from .kassa import KassaError
 from .service import STATUS_RU, Service, fmt, rub
 
@@ -41,6 +42,18 @@ OWNER_TOOLS = [
     ),
     _fn("reconcile", "Сверить списания из базы с платежами в ЮKassa (get_payments): всё ли сходится по суммам и статусам."),
     _fn("churn_reasons", "Почему клиенты отказываются от продления: их слова дословно."),
+    _fn(
+        "refund_client",
+        "Подготовить возврат клиенту по просьбе владельца, например «верни Ивановой за неделю» или «Петрову за два занятия». "
+        "Сумму считает код по цене занятия, владелец подтверждает кнопкой.",
+        {
+            "client": {"type": "string", "description": "имя или фамилия клиента, как назвал владелец"},
+            "lessons": {"type": "integer", "description": "сколько занятий вернуть, если владелец назвал занятия"},
+            "weeks": {"type": "integer", "description": "за сколько недель вернуть, если владелец назвал недели"},
+            "reason": {"type": "string", "description": "причина словами владельца"},
+        },
+        ["client"],
+    ),
 ]
 
 
@@ -49,7 +62,8 @@ def owner_prompt(svc: Service, profile) -> str:
 Отвечай коротко, по-русски, без markdown. Цифры бери только из ответов функций и называй их: сколько, на какую сумму, сколько проверено.
 Сегодня {svc.db.today():%d.%m.%Y}. Порог возврата без согласования: {rub(profile.rules.auto_refund_limit)} ₽.
 Если владелец просит одобрить или отклонить возврат и не назвал номер, сначала покажи pending_approvals.
-Новых возвратов и списаний ты не создаёшь: деньги клиентам двигаются только по правилам студии и по заявкам."""
+Если владелец просит вернуть деньги клиенту, вызови refund_client: сумму посчитает код, а владелец подтвердит кнопкой. Скажи, что кнопка пришла.
+Списаний ты не создаёшь."""
 
 
 def run_owner_tool(svc: Service, profile, chat_id: int, name: str, args: dict) -> dict:
@@ -131,7 +145,77 @@ def run_owner_tool(svc: Service, profile, chat_id: int, name: str, args: dict) -
             pid,
         )
         return {"reasons": [{"client": r["name"] or "без имени", "words": r["cancel_quote"]} for r in rows]}
+    if name == "refund_client":
+        lessons = int(args.get("lessons") or 0)
+        weeks = int(args.get("weeks") or 0)
+        if not lessons and weeks:
+            subs = svc.find_clients(pid, str(args.get("client", "")))
+            per_month = profile.tariff(subs[0]["tariff_id"]).lessons if len(subs) == 1 else None
+            lessons = max(1, round((per_month or 0) * weeks / 4)) if per_month else 0
+        if lessons <= 0:
+            return {"error": "уточните, за сколько занятий или недель вернуть"}
+        try:
+            return svc.owner_refund(pid, chat_id, str(args.get("client", "")), lessons, str(args.get("reason", "")))
+        except Blocked as e:
+            return {"blocked": str(e)}
     return {"error": f"нет функции {name}"}
+
+
+# Что сервис сделал сам, без человека: строки журнала, которые попадают в недельную сводку.
+_DONE_BY_AGENT = {
+    "предупреждение о списании": "предупредил о списании",
+    "автосписание прошло, чек отправлен": "списал по карте с чеком",
+    "повторная попытка списания": "повторил списание после отказа банка",
+    "оплачено, карта сохранена, чек отправлен": "оформил новых абонементов",
+    "отказ от автосписаний принят (ст. 16.1 ЗоЗПП)": "принял отказов от автосписаний",
+    "возврат с чеком": "сделал возвратов с чеком",
+}
+
+
+def weekly_digest(svc: Service, profile, day) -> str | None:
+    """Раз в неделю агент сам пишет владельцу, что произошло, не дожидаясь вопроса."""
+    key = f"digest:{profile.id}"
+    last = svc.db.get(key)
+    if last is None:
+        svc.db.put(key, day.isoformat())
+        return None
+    since = date.fromisoformat(last)
+    if (day - since).days < 7:
+        return None
+    svc.db.put(key, day.isoformat())
+    pid = profile.id
+    rows = svc.db.all(
+        "SELECT action, COUNT(*) AS n FROM journal WHERE profile=? AND sim_date>? AND sim_date<=? GROUP BY action",
+        pid,
+        since.isoformat(),
+        day.isoformat(),
+    )
+    counts = {r["action"]: r["n"] for r in rows}
+    paid = svc.db.one(
+        "SELECT COALESCE(SUM(CAST(ch.amount AS REAL)),0) AS s, COUNT(*) AS n FROM charges ch JOIN subscriptions s ON s.id=ch.sub_id "
+        "WHERE s.profile=? AND ch.status='succeeded' AND ch.period>? AND ch.period<=?",
+        pid,
+        since.isoformat(),
+        day.isoformat(),
+    )
+    debtors = [
+        r["name"] or "без имени"
+        for r in svc.db.all(
+            "SELECT c.name FROM subscriptions s JOIN clients c ON c.id=s.client_id WHERE s.profile=? AND s.status='past_due'", pid
+        )
+    ]
+    waiting = svc.db.one("SELECT COUNT(*) AS n FROM approvals WHERE profile=? AND status='pending'", pid)["n"]
+    done = [f"{label}: {counts[a]}" for a, label in _DONE_BY_AGENT.items() if counts.get(a)]
+    lines = [f"{profile.name}. {profile.owner_name}, сводка за неделю {since + timedelta(days=1):%d.%m}–{day:%d.%m}."]
+    lines.append(
+        f"Поступило {rub(paid['s'])} ₽, платежей с чеком: {paid['n']}." if paid["n"] else "Списаний на этой неделе не было."
+    )
+    if done:
+        lines.append("Сделал сам: " + "; ".join(done) + ".")
+    lines.append("Не оплатили: " + ", ".join(debtors) + "." if debtors else "Должников нет.")
+    if waiting:
+        lines.append(f"Ждут вашего решения заявок: {waiting}.")
+    return "\n".join(lines)
 
 
 def reconcile(svc: Service, profile_id: str) -> dict:

@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from . import config, profiles, scheduler
+from . import config, demo, profiles, scheduler
 from .agent import Agent
 from .db import DB
 from .kassa import KassaMCP
@@ -92,7 +92,22 @@ async def chat(msg: ChatIn):
     text = msg.text.strip()[:1000]
     if not text:
         raise HTTPException(400, "пустое сообщение")
-    return await asyncio.to_thread(agent.handle, msg.profile, msg.chat_id, msg.name[:40], text)
+    name = msg.name if msg.name != "Гость стенда" else guest_name(msg.chat_id)
+    return await asyncio.to_thread(agent.handle, msg.profile, msg.chat_id, name[:40], text)
+
+
+# У гостя стенда есть имя, чтобы владелец мог сказать «верни Беловой за неделю».
+GUEST_NAMES = ["Мария Белова", "Сергей Орлов", "Ксения Лебедева", "Павел Волков", "Наталья Морозова", "Артём Зайцев"]
+
+
+def guest_name(chat_id: int) -> str:
+    return GUEST_NAMES[abs(chat_id) % len(GUEST_NAMES)]
+
+
+@app.post("/api/demo")
+async def demo_seed():
+    """Подготовить демо-студию: клиенты с оплаченным месяцем в тестовой кассе, один с картой, которая откажет."""
+    return await asyncio.to_thread(demo.seed, svc)
 
 
 @app.get("/api/inbox")
@@ -155,6 +170,7 @@ def state(profile: str = "yoga"):
     return {
         "today": fmt(db.today()),
         "stand_owner": STAND_OWNER,
+        "demo": {"ready": demo.ready(), "seeded": bool(db.one("SELECT id FROM clients WHERE chat_id<=-9000 AND chat_id>-9100"))},
         "profile": {
             "id": p.id,
             "name": p.name,

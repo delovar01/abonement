@@ -60,3 +60,33 @@ def test_churn_reasons_keep_client_words(active):
     svc.cancel_autopay(sub["id"], "дорого, ухожу в зал у дома")
     r = run_owner_tool(svc, svc.profiles["yoga"], OWNER, "churn_reasons", {})
     assert r["reasons"][0]["words"] == "дорого, ухожу в зал у дома"
+
+
+def test_owner_refund_by_words_needs_button(active):
+    svc, kassa, _sub = active
+    yoga = svc.profiles["yoga"]
+    r = run_owner_tool(svc, yoga, OWNER, "refund_client", {"client": "Ольге", "weeks": 1, "reason": "студия закрыта на ремонт"})
+    assert r["amount"] == "1000.00" and r["client"] == "Ольга"
+    assert kassa.refunds == []  # без кнопки деньги не двигаются
+    run_owner_tool(svc, yoga, OWNER, "decide", {"approval_id": r["approval_id"], "approve": True})
+    assert kassa.refunds[0][0]["amount"]["value"] == "1000.00"
+
+
+def test_owner_refund_keeps_guard_limits(active):
+    svc, kassa, _sub = active
+    yoga = svc.profiles["yoga"]
+    r = run_owner_tool(svc, yoga, CLIENT, "refund_client", {"client": "Ольга", "lessons": 2})
+    assert "blocked" in r and kassa.refunds == []
+    assert svc.db.one("SELECT COUNT(*) AS n FROM approvals")["n"] == 0
+    r = run_owner_tool(svc, yoga, OWNER, "refund_client", {"client": "Сидорова", "lessons": 2})
+    assert r["error"] == "не нашёл такого клиента"
+
+
+def test_weekly_digest_comes_without_asking(active):
+    svc, kassa, sub = active
+    kassa.declined_methods.add(sub["payment_method_id"])
+    scheduler.rewind(svc, 45)
+    digests = [r["text"] for r in svc.db.all("SELECT text FROM outbox WHERE chat_id=? AND text LIKE '%сводка за неделю%'", OWNER)]
+    assert len(digests) >= 4
+    assert any("Не оплатили: Ольга" in d for d in digests)
+    assert any("предупредил о списании: 1" in d for d in digests)

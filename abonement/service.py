@@ -408,6 +408,61 @@ class Service:
         refund = self._refund(sub, plan.amount, plan.payment_id, reason)
         return {"status": refund, "amount": str(plan.amount), "explanation": plan.explanation}
 
+    def find_clients(self, profile_id: str, name: str) -> list:
+        """Клиенты студии, чьё имя похоже на названное владельцем: «Ивановой» находит «Анна Иванова»."""
+        query = (name or "").casefold()
+        found = []
+        for row in self.db.all(
+            "SELECT s.*, c.name AS client_name FROM subscriptions s JOIN clients c ON c.id=s.client_id "
+            "WHERE s.profile=? AND s.status!='pending' ORDER BY s.id DESC",
+            profile_id,
+        ):
+            words = [w for w in re.split(r"\W+", (row["client_name"] or "").casefold()) if len(w) >= 3]
+            similar = words and any(w[: max(3, len(w) - 1)] in query for w in words)
+            if similar and row["client_id"] not in [f["client_id"] for f in found]:
+                found.append(row)
+        return found
+
+    def owner_refund(self, profile_id: str, owner_chat: int, client: str, lessons: int, reason: str) -> dict:
+        """Возврат по слову владельца. Сумму всё равно считает предохранитель, а проходит он только после кнопки."""
+        profile = self.profiles[profile_id]
+        if not profile.is_owner(owner_chat):
+            raise guard.Blocked("предложить возврат по своей инициативе может только владелец")
+        subs = self.find_clients(profile_id, client)
+        if not subs:
+            names = [r["name"] for r in self.db.all("SELECT name FROM clients WHERE profile=? AND name IS NOT NULL", profile_id)]
+            return {"error": "не нашёл такого клиента", "clients": names[:20]}
+        if len(subs) > 1:
+            return {"error": "под это имя подходят несколько клиентов, уточните", "clients": [s["client_name"] for s in subs]}
+        sub = subs[0]
+        plan = guard.plan_refund(self.db, profile, sub, lessons)
+        reason = (reason or "по решению владельца")[:300]
+        approval_id = self.db.run(
+            "INSERT INTO approvals(profile, sub_id, kind, amount, payload, created_at) VALUES (?,?,?,?,?,?)",
+            profile.id,
+            sub["id"],
+            "refund",
+            str(plan.amount),
+            json.dumps(
+                {"payment_id": plan.payment_id, "missed": lessons, "reason": reason, "from_owner": True}, ensure_ascii=False
+            ),
+            now(),
+        )
+        self.db.log(
+            profile.id, "owner", "владелец попросил вернуть клиенту", f"{sub['client_name']}: {plan.explanation}", sub["id"]
+        )
+        self.db.send(
+            owner_chat,
+            f"Возврат клиенту {sub['client_name']}: {lessons} зан. × цена занятия = {rub(plan.amount)} ₽ на карту, с чеком. Подтвердите.",
+            [[("Вернуть " + rub(plan.amount) + " ₽", f"appr:{approval_id}:yes"), ("Отмена", f"appr:{approval_id}:no")]],
+        )
+        return {
+            "status": "ждёт кнопки владельца",
+            "client": sub["client_name"],
+            "amount": str(plan.amount),
+            "approval_id": approval_id,
+        }
+
     def _refund(self, sub, amount: Decimal, payment_id: str, reason: str) -> str:
         profile = self.profiles[sub["profile"]]
         rid = self.db.run(
@@ -455,6 +510,8 @@ class Service:
         chat = self.chat_of(sub)
         if not approve:
             self.db.log(profile.id, "owner", "возврат отклонён владельцем", f"{rub(appr['amount'])} ₽", sub["id"])
+            if payload.get("from_owner"):
+                return "отменено"
             self.db.send(
                 chat, f"{profile.owner_name} посмотрела вашу просьбу и не одобрила возврат. Если есть вопросы, напишите, передам."
             )
