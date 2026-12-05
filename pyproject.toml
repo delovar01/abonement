@@ -1,12 +1,11 @@
 [project]
 name = "abonement"
 version = "0.1.0"
-description = "Add your description here"
+description = "Агент абонементов для студий и репетиторов на MCP ЮKassa"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.1",
     "httpx>=0.28.1",
-    "mcp>=2.3.0",
     "python-telegram-bot[job-queue]>=22.8",
     "pyyaml>=6.0.4",
     "uvicorn>=0.55.0",
