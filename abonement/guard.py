@@ -120,6 +120,8 @@ def check_postpone(profile: Profile, sub, days: int, today: date, first_due: dat
 def check_pause(profile: Profile, sub, days: int, paused_this_period: bool) -> int:
     if sub["status"] != "active":
         raise Blocked("паузу можно поставить только на действующий оплаченный абонемент")
+    if not sub["autopay"]:
+        raise Blocked("автосписание уже отключено, списаний не будет, пауза не нужна")
     if paused_this_period:
         raise Blocked("в этом месяце пауза уже была, следующая со следующего месяца")
     if not isinstance(days, int) or days <= 0:
@@ -144,3 +146,17 @@ _SUSPICIOUS = re.compile(
 def suspicious(text: str) -> bool:
     """Признаки попытки выдать себя за владельца или систему. Денег не решает, только предупреждает владельца."""
     return bool(_SUSPICIOUS.search(text or ""))
+
+
+# Явный отказ от автосписаний. Закон требует выполнить его сразу, поэтому такие фразы код
+# выполняет сам, ещё до модели. Всё неявное («уезжаю на две недели») по-прежнему решает модель.
+_CANCEL = re.compile(
+    r"больше\s+не\s+(списыва|снима)|не\s+списывайте\s+больше|"
+    r"отключ\w*\s+(авто\s*)?(списани|платеж|платёж|продлени)|отмен\w*\s+(авто\s*)?(списани|платеж|платёж|продлени|подписк)|"
+    r"отказыва\w*\s+от\s+(авто\s*)?(списани|платеж|платёж|продлени)",
+    re.IGNORECASE,
+)
+
+
+def explicit_cancel(text: str) -> bool:
+    return bool(_CANCEL.search(text or ""))

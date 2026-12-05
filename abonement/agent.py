@@ -10,10 +10,11 @@ import json
 import logging
 import re
 
+from . import guard
 from .guard import Blocked
 from .kassa import KassaError
 from .llm import LLM
-from .owner import OWNER_TOOLS, owner_prompt, run_owner_tool
+from .owner import OWNER_TOOLS, format_owner, owner_prompt, run_owner_tool
 from .service import NETWORK, Service, rub
 
 log = logging.getLogger(__name__)
@@ -144,10 +145,19 @@ class Agent:
         client = svc.client(profile_id, chat_id, name)
         svc.db.log(profile_id, "client", "сообщение", text[:300], (svc.current_sub(client["id"]) or {"id": None})["id"])
 
+        note = ""
+        sub = svc.current_sub(client["id"])
+        if sub and sub["autopay"] and sub["status"] in ("active", "past_due", "paused") and guard.explicit_cancel(text):
+            svc.cancel_autopay(sub["id"], text)
+            note = (
+                "\nАвтосписание по этим словам клиента уже отключено кодом, как требует закон. Не вызывай cancel_autopay "
+                "и pause_subscription. Если клиент просит вернуть деньги за пропуски, вызови request_recalc. "
+                "Подтверди клиенту, что списаний больше не будет."
+            )
         history = self._history(profile_id, chat_id)
         self._remember(profile_id, chat_id, "user", text)
         messages = [
-            {"role": "system", "content": system_prompt(svc, profile, svc.current_sub(client["id"]))},
+            {"role": "system", "content": system_prompt(svc, profile, svc.current_sub(client["id"])) + note},
             *history,
             {"role": "user", "content": text},
         ]
@@ -206,6 +216,10 @@ class Agent:
                     result = run_owner_tool(svc, profile, chat_id, call.name, call.args)
                 except (KassaError, ValueError, KeyError) as e:
                     result = {"error": str(e)[:200]}
+                ready = format_owner(call.name, result)
+                if ready:
+                    answer = ready
+                    break
             messages.append(
                 {"role": "assistant", "content": reply.text, "call": {"name": call.name, "args": call.args, "id": call.id}}
             )

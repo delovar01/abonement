@@ -96,23 +96,44 @@ def test_weekly_digest_comes_without_asking(active):
 class LoopingLLM:
     """Модель, которая зовёт одну функцию по кругу и отвечает, только когда её остановили."""
 
-    def __init__(self, name):
-        self.name, self.calls = name, 0
+    def __init__(self, name, args=None, answer="Абонемент действует."):
+        self.name, self.args, self.answer, self.calls = name, args or {}, answer, 0
 
     def chat(self, messages, tools):
         from abonement.llm import Call, Reply
 
         if "уже получены" in messages[-1].get("content", ""):
-            return Reply("Не заплатил Игорь.")
+            return Reply(self.answer)
         self.calls += 1
-        return Reply("", [Call(self.name, {}, str(self.calls))])
+        return Reply("", [Call(self.name, self.args, str(self.calls))])
 
 
 def test_repeated_call_runs_once(active):
     from abonement.agent import Agent
 
     svc, _, _sub = active
-    llm = LoopingLLM("debtors")
-    answer = Agent(svc, llm).handle("yoga", OWNER, "Владелец", "Кто не заплатил?")
-    assert answer["text"] == "Не заплатил Игорь."
-    assert svc.db.one("SELECT COUNT(*) AS n FROM journal WHERE action='вызов debtors'")["n"] == 1
+    answer = Agent(svc, LoopingLLM("my_subscription")).handle("yoga", CLIENT, "Ольга", "Что с абонементом?")
+    assert answer["text"] == "Абонемент действует."
+    assert svc.db.one("SELECT COUNT(*) AS n FROM journal WHERE action='вызов my_subscription'")["n"] == 1
+
+
+def test_owner_answer_is_built_from_data(active):
+    """Модель выбрала справку, а имена и причину в ответ ставит код: выдумать должника ей негде."""
+    from abonement.agent import Agent
+
+    svc, kassa, sub = active
+    kassa.declined_methods.add(sub["payment_method_id"])
+    scheduler.rewind(svc, 31)
+    llm = LoopingLLM("debtors", answer="Не заплатили Пётр и Анна.")
+    text = Agent(svc, llm).handle("yoga", OWNER, "Владелец", "Кто не заплатил?")["text"]
+    assert "Ольга" in text and "не хватило денег" in text
+    assert "Пётр" not in text and llm.calls == 1
+
+
+def test_owner_refund_answer_names_sum(active):
+    from abonement.agent import Agent
+
+    svc, _, _sub = active
+    llm = LoopingLLM("refund_client", {"client": "Ольга", "lessons": 2, "reason": "студия закрыта"})
+    text = Agent(svc, llm).handle("yoga", OWNER, "Владелец", "Верни Ольге за два занятия")["text"]
+    assert "1 000 ₽" in text and "Вернуть" in text

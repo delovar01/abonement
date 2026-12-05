@@ -161,6 +161,74 @@ def run_owner_tool(svc: Service, profile, chat_id: int, name: str, args: dict) -
     return {"error": f"нет функции {name}"}
 
 
+def _n(k: int, one: str, few: str, many: str) -> str:
+    k10, k100 = k % 10, k % 100
+    word = one if k10 == 1 and k100 != 11 else few if 2 <= k10 <= 4 and not 12 <= k100 <= 14 else many
+    return f"{k} {word}"
+
+
+def format_owner(name: str, result: dict) -> str | None:
+    """Ответ владельцу собирает код, а не модель: имена, суммы и числа берутся прямо из данных.
+
+    Модель только выбирает, какую справку взять. Так она не может перепутать должника или сумму.
+    """
+    if "error" in result:
+        return f"Не получилось: {result['error']}."
+    if "blocked" in result:
+        return f"Не сделал: {result['blocked']}."
+    if name == "report":
+        subs = ", ".join(f"{k}: {v}" for k, v in result["subscriptions"].items()) or "пока нет"
+        days = _n(result["period_days"], "день", "дня", "дней")
+        pays = _n(result["payments"], "платёж", "платежа", "платежей")
+        lines = [
+            f"За {days} поступило {result['received_rub']} ₽, {pays}.",
+            f"Возвращено {result['refunded_rub']} ₽, {_n(result['refunds'], 'возврат', 'возврата', 'возвратов')}.",
+            f"Абонементы: {subs}.",
+            f"Отказались от автосписания: {result['autopay_off']}.",
+        ]
+        if result["guard_stops"]:
+            lines.append(f"Предохранитель остановил подозрительных действий: {result['guard_stops']}.")
+        return "\n".join(lines)
+    if name == "debtors":
+        if not result["debtors"]:
+            return "Должников нет, все оплатили."
+        rows = [
+            f"{d['client']}, не оплачено с {d['since']}" + (f": {d['reason']}" if d["reason"] else "") for d in result["debtors"]
+        ]
+        return "Не оплатили:\n" + "\n".join(rows) + "\nАгент сам напомнил им и повторит списание."
+    if name == "pending_approvals":
+        if not result["approvals"]:
+            return "Заявок на ваше решение нет."
+        rows = [
+            f"Заявка {a['id']}: {a['client']}, {a['amount_rub']} ₽" + (f", {a['reason']}" if a["reason"] else "")
+            for a in result["approvals"]
+        ]
+        return "Ждут вашего решения:\n" + "\n".join(rows) + "\nРешите кнопкой под заявкой: деньги уйдут только после неё."
+    if name == "decide":
+        return f"Готово, {result['result']}."
+    if name == "reconcile":
+        if not result.get("checked"):
+            return "Списаний пока нет, сверять нечего."
+        text = f"Сверил с кассой {_n(result['checked'], 'списание', 'списания', 'списаний')}: совпало {result['match']}."
+        for m in result["mismatch"]:
+            text += f"\nНе сходится {m['payment_id']}: у нас {m['ours']}, в кассе {m['kassa']}."
+        if result["not_in_last_100"]:
+            text += f"\nНе нашёл среди последних ста платежей кассы: {result['not_in_last_100']}."
+        if not result["mismatch"] and not result["not_in_last_100"]:
+            text += " Всё сходится."
+        return text
+    if name == "churn_reasons":
+        if not result["reasons"]:
+            return "От автосписаний пока никто не отказывался."
+        return "Почему отказывались:\n" + "\n".join(f"{r['client']}: «{r['words']}»" for r in result["reasons"])
+    if name == "refund_client":
+        return (
+            f"Возврат клиенту {result['client']}: {rub(result['amount'])} ₽, по цене занятия из тарифа. "
+            "Нажмите «Вернуть» под сообщением, без кнопки деньги не уйдут."
+        )
+    return None
+
+
 # Что сервис сделал сам, без человека: строки журнала, которые попадают в недельную сводку.
 _DONE_BY_AGENT = {
     "предупреждение о списании": "предупредил о списании",
