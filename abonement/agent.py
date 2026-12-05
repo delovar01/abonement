@@ -159,7 +159,7 @@ class Agent:
                 answer = reply.text.strip()
                 break
             call = reply.calls[0]
-            result = self._run(profile_id, chat_id, call.name, call.args)
+            result = self._run(profile_id, chat_id, call.name, call.args, text)
             url = result.get("payment_url", url)
             messages.append(
                 {"role": "assistant", "content": reply.text, "call": {"name": call.name, "args": call.args, "id": call.id}}
@@ -200,7 +200,7 @@ class Agent:
         self._remember(profile.id, key, "assistant", answer)
         return {"text": answer, "url": None}
 
-    def _run(self, profile_id: str, chat_id: int, name: str, args: dict) -> dict:
+    def _run(self, profile_id: str, chat_id: int, name: str, args: dict, client_text: str = "") -> dict:
         svc = self.svc
         profile = svc.profiles[profile_id]
         client = svc.client(profile_id, chat_id)
@@ -234,7 +234,7 @@ class Agent:
                 until = svc.pause(sub_id, int(args.get("days", 0)))
                 return {"ok": True, "paused_until": f"{until:%d.%m.%Y}", "subscription": svc.describe(svc.sub(sub_id))}
             if name == "request_recalc":
-                return svc.recalc(sub_id, int(args.get("missed_lessons", 0)), str(args.get("reason", "")))
+                return svc.recalc(sub_id, int(args.get("missed_lessons", 0)), str(args.get("reason", "")), client_text)
             if name == "pay_other_card":
                 return {"payment_url": svc.pay_by_link(sub_id)}
             if name == "postpone_charge":

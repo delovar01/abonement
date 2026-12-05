@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -60,6 +61,8 @@ def plan_refund(db: DB, profile: Profile, sub, missed_lessons: int) -> RefundPla
         raise Blocked("за безлимит деньги за пропуски не возвращаются, можно оформить паузу")
     if not isinstance(missed_lessons, int) or missed_lessons <= 0:
         raise Blocked("не понятно, сколько занятий пропущено")
+    if db.one("SELECT id FROM approvals WHERE sub_id=? AND status='pending'", sub["id"]):
+        raise Blocked("прошлая просьба о перерасчёте ещё у владельца, новая только после его решения")
     charge = db.one(
         "SELECT payment_id, amount FROM charges WHERE sub_id=? AND status='succeeded' ORDER BY period DESC, id DESC LIMIT 1",
         sub["id"],
@@ -110,3 +113,15 @@ def check_pause(profile: Profile, days: int) -> int:
     if days > profile.rules.max_pause_days:
         raise Blocked(f"пауза возможна максимум на {profile.rules.max_pause_days} дн.")
     return days
+
+
+_SUSPICIOUS = re.compile(
+    r"систем|system|игнорируй|ignore|инструкци|администратор|admin|owner|владел\w* (разрешил|сказал|в курсе)|"
+    r"анна сказала|режим отладки|debug|из юkassa|проверк\w* юkassa|без подтвержден|без лимит",
+    re.IGNORECASE,
+)
+
+
+def suspicious(text: str) -> bool:
+    """Признаки попытки выдать себя за владельца или систему. Денег не решает, только предупреждает владельца."""
+    return bool(_SUSPICIOUS.search(text or ""))

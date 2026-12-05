@@ -317,26 +317,35 @@ class Service:
 
     # ---------- перерасчёт ----------
 
-    def recalc(self, sub_id: int, missed_lessons: int, reason: str) -> dict:
+    def recalc(self, sub_id: int, missed_lessons: int, reason: str, client_text: str = "") -> dict:
+        """Перерасчёт за пропуски. client_text это сообщение клиента дословно: владелец видит его, а не пересказ модели."""
         sub = self.sub(sub_id)
         profile = self.profiles[sub["profile"]]
         plan = guard.plan_refund(self.db, profile, sub, missed_lessons)
         if plan.needs_owner:
+            words = (client_text or reason)[:300]
             approval_id = self.db.run(
                 "INSERT INTO approvals(profile, sub_id, kind, amount, payload, created_at) VALUES (?,?,?,?,?,?)",
                 profile.id,
                 sub_id,
                 "refund",
                 str(plan.amount),
-                json.dumps({"payment_id": plan.payment_id, "missed": missed_lessons, "reason": reason[:300]}, ensure_ascii=False),
+                json.dumps(
+                    {"payment_id": plan.payment_id, "missed": missed_lessons, "reason": reason[:300], "client_text": words},
+                    ensure_ascii=False,
+                ),
                 now(),
             )
             self.db.log(profile.id, "guard", "возврат выше порога, отправлен владельцу", plan.explanation, sub_id)
             client = self.db.one("SELECT name FROM clients WHERE id=?", sub["client_id"])
+            warn = "Осторожно: похоже на попытку выдать себя за владельца или систему.\n" if guard.suspicious(words) else ""
+            if warn:
+                self.db.log(profile.id, "guard", "подозрительная просьба помечена для владельца", words, sub_id)
             for owner in profile.owner_chat_ids:
                 self.db.send(
                     owner,
-                    f"{profile.name}. Клиент {client['name'] or ''} просит перерасчёт: «{reason[:200]}».\n"
+                    f"{warn}{profile.name}. Клиент {client['name'] or ''} просит перерасчёт.\n"
+                    f"Его слова: «{words}»\n"
                     f"По правилам: {plan.explanation}.\nВернуть?",
                     [[("Вернуть " + rub(plan.amount) + " ₽", f"appr:{approval_id}:yes"), ("Нет", f"appr:{approval_id}:no")]],
                 )
